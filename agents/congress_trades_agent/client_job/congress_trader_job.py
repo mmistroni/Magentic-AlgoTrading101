@@ -37,7 +37,9 @@ def _format_subject(target_date_str: str, status: str, count: int = 0) -> str:
 
 def send_strategy_report(subject: str, html_body: str, json_payload: str) -> None:
   """Synchronous worker that dispatches an HTML + plain-text JSON report via SendGrid."""
-  sendgrid_key = os.environ.get("SENDGRID_API_KEY")
+  sendgrid_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get(
+      "SENDGRID_KEY"
+  )
   if not sendgrid_key:
     print(
         "⚠️ [EMAIL] SENDGRID_API_KEY environment variable is not set! Skipping"
@@ -82,11 +84,13 @@ def send_strategy_report(subject: str, html_body: str, json_payload: str) -> Non
     )
 
 
+# --- SCHEMA EXTRACTION & NORMALIZATION ---
+
+
 def _extract_json_payload(raw_text: str, target_date_str: str) -> Dict[str, Any]:
   """Extracts structured JSON from agent text, or wraps raw output cleanly as JSON."""
   text = raw_text.strip()
 
-  # Strip ```json ... ``` or ``` ... ``` fences if present
   fenced_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
   candidate = fenced_match.group(1).strip() if fenced_match else text
 
@@ -133,7 +137,11 @@ def _extract_general_commentary(
           f"[{decision}] {gate['reason']}" if decision else str(gate["reason"])
       )
 
-  for section_key in ("congress_research", "congressional_research", "insider_analysis"):
+  for section_key in (
+      "congress_research",
+      "congressional_research",
+      "insider_analysis",
+  ):
     section = result_obj.get(section_key)
     if isinstance(section, dict):
       flags = section.get("asymmetric_flags")
@@ -151,8 +159,49 @@ def _extract_general_commentary(
   return "No general pipeline commentary was returned for this run."
 
 
+def _normalize_single_trade_synthesis(
+    trade_synthesis: Dict[str, Any], result_obj: Dict[str, Any]
+) -> Dict[str, Any]:
+  """Flattens a single-ticker trade_synthesis object into a row dict for the table."""
+  qual = (
+      trade_synthesis.get("qualitative_synthesis")
+      if isinstance(trade_synthesis.get("qualitative_synthesis"), dict)
+      else {}
+  )
+  perf = (
+      trade_synthesis.get("performance_notes")
+      if isinstance(trade_synthesis.get("performance_notes"), dict)
+      else {}
+  )
+  confluence = (
+      result_obj.get("confluence_evaluation")
+      if isinstance(result_obj.get("confluence_evaluation"), dict)
+      else {}
+  )
+
+  merged = dict(trade_synthesis)
+  if "conviction_score" not in merged:
+    merged["conviction_score"] = trade_synthesis.get("composite_conviction_score")
+  if "price" not in merged:
+    merged["price"] = perf.get("current_price") or trade_synthesis.get(
+        "current_price"
+    )
+  if "valuation_verdict" not in merged and "valuation" not in merged:
+    merged["valuation_verdict"] = qual.get("valuation_verdict") or qual.get(
+        "valuation"
+    )
+  if "rationale" not in merged and "reasoning" not in merged:
+    merged["rationale"] = (
+        qual.get("thesis")
+        or qual.get("risk_guardrails")
+        or confluence.get("rationale")
+    )
+  return merged
+
+
 def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
-  # 1. Top-level trade_decisions
+  """Extracts decision rows across all supported agent JSON schemas."""
+  # 1. Top-level trade_decisions list
   trade_decisions = result_obj.get("trade_decisions")
   if (
       isinstance(trade_decisions, list)
@@ -161,14 +210,17 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
   ):
     return trade_decisions
 
-  # 2. Check trade_synthesis -> evaluation_matrix
+  # 2. trade_synthesis (evaluation_matrix list or single-ticker synthesis dict)
   trade_synthesis = result_obj.get("trade_synthesis")
   if isinstance(trade_synthesis, dict):
     matrix = trade_synthesis.get("evaluation_matrix")
     if isinstance(matrix, list) and matrix and isinstance(matrix[0], dict):
       return matrix
 
-  # 3. Check nested pipeline_stages -> step_4_trade_synthesis -> decisions
+    if "ticker" in trade_synthesis or "action" in trade_synthesis:
+      return [_normalize_single_trade_synthesis(trade_synthesis, result_obj)]
+
+  # 3. Nested pipeline_stages -> step_4_trade_synthesis -> decisions
   pipeline_stages = result_obj.get("pipeline_stages")
   if isinstance(pipeline_stages, dict):
     step_4 = pipeline_stages.get("step_4_trade_synthesis")
@@ -181,7 +233,7 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
       ):
         return decisions
 
-  # 4. Fallback to other top-level keys
+  # 4. Fallback to top-level list keys
   for key in ("signals", "decisions", "candidates", "items"):
     val = result_obj.get(key)
     if isinstance(val, list) and val and isinstance(val[0], dict):
