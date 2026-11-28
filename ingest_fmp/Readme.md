@@ -15,6 +15,18 @@ echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.clou
 # 4. Update package lists and install google-cloud-cli
 sudo apt-get update && sudo apt-get install -y google-cloud-cli
 
+### here to instal
+curl -O https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-x86_64.tar.gz
+tar -xf google-cloud-cli-linux-x86_64.tar.gz -C ~
+~/google-cloud-sdk/install.sh --quiet
+source ~/google-cloud-sdk/path.bash.inc
+gcloud auth login --no-launch-browser
+gcloud config set project datascience-projects
+
+
+
+
+
 # Authenticate with your Google account
 gcloud auth login
 

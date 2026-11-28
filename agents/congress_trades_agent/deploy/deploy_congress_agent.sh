@@ -15,7 +15,7 @@ echo "✅ Authentication successful. Proceeding with deployment..."
 
 # 2. Define and Verify Variables
 GOOGLE_CLOUD_PROJECT="${GOOGLE_CLOUD_PROJECT:-datascience-projects}"
-GOOGLE_CLOUD_LOCATION="us-central1"
+GOOGLE_CLOUD_LOCATION="global"
 SERVICE_NAME="congress-trades-agent"
 GOOGLE_GENAI_USE_VERTEXAI="${GOOGLE_GENAI_USE_VERTEXAI:-true}"
 MEMORY="${MEMORY:-1Gi}"
