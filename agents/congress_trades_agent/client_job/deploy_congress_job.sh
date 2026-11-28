@@ -16,10 +16,10 @@ AGENT_SERVICE_URL="${AGENT_SERVICE_URL:-https://congress-trades-agent-6821439464
 EMAIL_SUBJECT_PREFIX="${EMAIL_SUBJECT_PREFIX:-[CONGRESS_TRADES_AGENT]}"
 REPORT_EMAIL="${REPORT_EMAIL:-mmistroni@gmail.com}"
 
-# 1. Pre-flight Check: Ensure EMAIL_PASSWORD is set locally
-if [ -z "${EMAIL_PASSWORD:-}" ]; then
-    echo "🚨 ERROR: EMAIL_PASSWORD environment variable is not set in your local shell!"
-    echo "👉 Run: export EMAIL_PASSWORD='your_app_password' before executing this script."
+# 1. Pre-flight Check: Ensure SENDGRID_KEY is set locally
+if [ -z "${SENDGRID_KEY:-}" ]; then
+    echo "🚨 ERROR: SENDGRID_KEY environment variable is not set in your local shell!"
+    echo "👉 Run: export SENDGRID_KEY='your_sendgrid_api_key' before executing this script."
     exit 1
 fi
 
@@ -36,7 +36,7 @@ gcloud run jobs deploy "${JOB_NAME}" \
     --source . \
     --region="${REGION}" \
     --project="${GCP_PROJECT_ID}" \
-    --set-env-vars="AGENT_SERVICE_URL=${AGENT_SERVICE_URL},GCP_PROJECT=${GCP_PROJECT_ID},EMAIL_PASSWORD=${EMAIL_PASSWORD},EMAIL_SUBJECT_PREFIX=${EMAIL_SUBJECT_PREFIX},REPORT_EMAIL=${REPORT_EMAIL},SENDGRID_API_KEY=${SENDGRID_KEY}" \
+    --set-env-vars="AGENT_SERVICE_URL=${AGENT_SERVICE_URL},GCP_PROJECT=${GCP_PROJECT_ID},EMAIL_SUBJECT_PREFIX=${EMAIL_SUBJECT_PREFIX},REPORT_EMAIL=${REPORT_EMAIL},SENDGRID_API_KEY=${SENDGRID_KEY}" \
     --max-retries=1 \
     --task-timeout=600s
 
