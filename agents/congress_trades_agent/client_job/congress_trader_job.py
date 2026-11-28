@@ -1,15 +1,15 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 import html
 import json
 import os
 import re
+import smtplib
 import sys
 from typing import Any, Dict, List
 
 import httpx
-from sendgrid import SendGridAPIClient
-from sendgrid.helpers.mail import From, HtmlContent, Mail, PlainTextContent, Subject, To
 
 # --- Configuration (Congress Trades Agent) ---
 APP_URL = os.environ.get(
@@ -21,9 +21,27 @@ SESSION_ID = f"session_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
 APP_NAME = "congress_trades_agent"
 
 SUBJECT_PREFIX = os.environ.get("EMAIL_SUBJECT_PREFIX", "[CONGRESS_TRADES_AGENT]")
-SENDER_EMAIL = os.environ.get("SENDGRID_FROM_EMAIL", "gcp_cloud_mm@outlook.com")
-SENDER_NAME = os.environ.get("SENDGRID_FROM_NAME", "GCP Cloud Core System")
 RECEIVER_EMAIL = os.environ.get("REPORT_EMAIL", "mmistroni@gmail.com")
+
+GMAIL_SENDER_EMAIL = os.environ.get(
+    "GMAIL_SENDER_EMAIL", RECEIVER_EMAIL
+).strip()
+EMAIL_PASSWORD = (
+    (
+        os.environ.get("EMAIL_PASSWORD")
+        or os.environ.get("GMAIL_APP_PASSWORD")
+        or os.environ.get("GMAIL_PASSWORD")
+        or ""
+    )
+    .replace(" ", "")
+    .strip()
+)
+GMAIL_SMTP_HOST = os.environ.get("GMAIL_SMTP_HOST", "smtp.gmail.com").strip()
+GMAIL_SMTP_PORT = int(os.environ.get("GMAIL_SMTP_PORT", "587"))
+SENDER_NAME = os.environ.get(
+    "GMAIL_SENDER_NAME",
+    os.environ.get("SENDGRID_FROM_NAME", "GCP Cloud Core System"),
+)
 
 
 def _format_subject(target_date_str: str, status: str, count: int = 0) -> str:
@@ -32,18 +50,15 @@ def _format_subject(target_date_str: str, status: str, count: int = 0) -> str:
   return f"{SUBJECT_PREFIX} | {target_date_str} | {status}"
 
 
-# --- EMAIL NOTIFICATION LAYER (SENDGRID) ---
+# --- EMAIL NOTIFICATION LAYER (GMAIL SMTP) ---
 
 
 def send_strategy_report(subject: str, html_body: str, json_payload: str) -> None:
-  """Synchronous worker that dispatches an HTML + plain-text JSON report via SendGrid."""
-  sendgrid_key = os.environ.get("SENDGRID_API_KEY") or os.environ.get(
-      "SENDGRID_KEY"
-  )
-  if not sendgrid_key:
+  """Synchronous worker that dispatches an HTML + plain-text JSON report via Gmail SMTP."""
+  if not GMAIL_SENDER_EMAIL or not EMAIL_PASSWORD:
     print(
-        "⚠️ [EMAIL] SENDGRID_API_KEY environment variable is not set! Skipping"
-        " email dispatch."
+        "⚠️ [EMAIL] GMAIL_SENDER_EMAIL or EMAIL_PASSWORD is not set!"
+        " Skipping email dispatch."
     )
     return
 
@@ -53,34 +68,29 @@ def send_strategy_report(subject: str, html_body: str, json_payload: str) -> Non
       f"JSON Result:\n{json_payload}\n"
   )
 
-  message = Mail(
-      from_email=From(SENDER_EMAIL, SENDER_NAME),
-      to_emails=To(RECEIVER_EMAIL),
-      subject=Subject(subject),
-      plain_text_content=PlainTextContent(plain_text),
-      html_content=HtmlContent(html_body),
-  )
+  msg = EmailMessage()
+  msg["Subject"] = subject
+  msg["From"] = f"{SENDER_NAME} <{GMAIL_SENDER_EMAIL}>"
+  msg["To"] = RECEIVER_EMAIL
+  msg.set_content(plain_text)
+  msg.add_alternative(html_body, subtype="html")
 
   try:
     print(
-        f"📤 [EMAIL] Transmitting report from {SENDER_EMAIL} to"
-        f" {RECEIVER_EMAIL} via SendGrid..."
+        f"📤 [EMAIL] Transmitting report from {GMAIL_SENDER_EMAIL} to"
+        f" {RECEIVER_EMAIL} via {GMAIL_SMTP_HOST}:{GMAIL_SMTP_PORT}..."
     )
-    sg = SendGridAPIClient(sendgrid_key)
-    response = sg.send(message)
-    if response.status_code in (200, 201, 202):
-      print(
-          f"📨 [EMAIL] Report sent successfully via SendGrid (status"
-          f" {response.status_code})!"
-      )
-    else:
-      print(
-          f"⚠️ [EMAIL] Unexpected SendGrid API response status:"
-          f" {response.status_code}"
-      )
+    with smtplib.SMTP(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=30) as server:
+      server.ehlo()
+      server.starttls()
+      server.ehlo()
+      server.login(GMAIL_SENDER_EMAIL, EMAIL_PASSWORD)
+      server.send_message(msg)
+    print("📨 [EMAIL] Report sent successfully via Gmail SMTP!")
   except Exception as e:
     print(
-        f"❌ [EMAIL] Failed to send email via SendGrid to {RECEIVER_EMAIL}: {e}"
+        f"❌ [EMAIL] Failed to send email via Gmail SMTP to {RECEIVER_EMAIL}:"
+        f" {e}"
     )
 
 
@@ -201,7 +211,6 @@ def _normalize_single_trade_synthesis(
 
 def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
   """Extracts decision rows across all supported agent JSON schemas."""
-  # 1. Top-level trade_decisions list
   trade_decisions = result_obj.get("trade_decisions")
   if (
       isinstance(trade_decisions, list)
@@ -210,7 +219,6 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
   ):
     return trade_decisions
 
-  # 2. trade_synthesis (evaluation_matrix list or single-ticker synthesis dict)
   trade_synthesis = result_obj.get("trade_synthesis")
   if isinstance(trade_synthesis, dict):
     matrix = trade_synthesis.get("evaluation_matrix")
@@ -220,7 +228,6 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
     if "ticker" in trade_synthesis or "action" in trade_synthesis:
       return [_normalize_single_trade_synthesis(trade_synthesis, result_obj)]
 
-  # 3. Nested pipeline_stages -> step_4_trade_synthesis -> decisions
   pipeline_stages = result_obj.get("pipeline_stages")
   if isinstance(pipeline_stages, dict):
     step_4 = pipeline_stages.get("step_4_trade_synthesis")
@@ -233,7 +240,6 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
       ):
         return decisions
 
-  # 4. Fallback to top-level list keys
   for key in ("signals", "decisions", "candidates", "items"):
     val = result_obj.get(key)
     if isinstance(val, list) and val and isinstance(val[0], dict):
