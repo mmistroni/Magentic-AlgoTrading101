@@ -110,8 +110,6 @@ def _extract_json_payload(raw_text: str, target_date_str: str) -> Dict[str, Any]
     }
 
 
-# --- PIPELINE COMMENTARY & DISPLAY LAYER ---
-
 def _extract_general_commentary(
     result_obj: Dict[str, Any], is_error: bool = False
 ) -> str:
@@ -135,7 +133,7 @@ def _extract_general_commentary(
           f"[{decision}] {gate['reason']}" if decision else str(gate["reason"])
       )
 
-  for section_key in ("congressional_research", "insider_analysis"):
+  for section_key in ("congress_research", "congressional_research", "insider_analysis"):
     section = result_obj.get(section_key)
     if isinstance(section, dict):
       flags = section.get("asymmetric_flags")
@@ -154,14 +152,23 @@ def _extract_general_commentary(
 
 
 def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
-  # 1. Check trade_synthesis -> evaluation_matrix
+  # 1. Top-level trade_decisions
+  trade_decisions = result_obj.get("trade_decisions")
+  if (
+      isinstance(trade_decisions, list)
+      and trade_decisions
+      and isinstance(trade_decisions[0], dict)
+  ):
+    return trade_decisions
+
+  # 2. Check trade_synthesis -> evaluation_matrix
   trade_synthesis = result_obj.get("trade_synthesis")
   if isinstance(trade_synthesis, dict):
     matrix = trade_synthesis.get("evaluation_matrix")
     if isinstance(matrix, list) and matrix and isinstance(matrix[0], dict):
       return matrix
 
-  # 2. Check nested pipeline_stages -> step_4_trade_synthesis -> decisions
+  # 3. Check nested pipeline_stages -> step_4_trade_synthesis -> decisions
   pipeline_stages = result_obj.get("pipeline_stages")
   if isinstance(pipeline_stages, dict):
     step_4 = pipeline_stages.get("step_4_trade_synthesis")
@@ -174,7 +181,7 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
       ):
         return decisions
 
-  # 3. Fallback to top-level keys
+  # 4. Fallback to other top-level keys
   for key in ("signals", "decisions", "candidates", "items"):
     val = result_obj.get(key)
     if isinstance(val, list) and val and isinstance(val[0], dict):
@@ -248,7 +255,10 @@ def build_summary_email_and_send(
     subject_str = _format_subject(target_date_str, "SIGNALS", count=len(rows))
     table_rows = ""
     for r in rows:
-      action = str(r.get("action", r.get("signal", "HOLD"))).upper()
+      raw_action = (
+          r.get("trade_decision") or r.get("action") or r.get("signal") or "HOLD"
+      )
+      action = str(raw_action).upper()
       if action in ("BUY", "LONG", "STRONG_BUY"):
         bg_color, text_color = "#e6f7e9", "#1e5a2c"
       elif action in ("SELL", "SHORT", "STRONG_SELL"):
@@ -256,11 +266,16 @@ def build_summary_email_and_send(
       else:
         bg_color, text_color = "#f8f9fa", "#495057"
 
-      score = r.get("conviction_score", r.get("confidence_score", "N/A"))
-      reasoning = r.get("rationale", r.get("reasoning", "N/A"))
+      raw_score = (
+          r.get("composite_conviction")
+          or r.get("conviction_score")
+          or r.get("confidence_score")
+          or "N/A"
+      )
+      reasoning = r.get("rationale") or r.get("reasoning") or "N/A"
       ticker = html.escape(str(r.get("ticker", "N/A")))
       action_escaped = html.escape(action)
-      score_escaped = html.escape(str(score))
+      score_escaped = html.escape(str(raw_score))
       reasoning_escaped = html.escape(str(reasoning))
       valuation_cell = _format_valuation_cell(r)
 
@@ -315,6 +330,7 @@ def build_summary_email_and_send(
     """
 
   send_strategy_report(subject_str, html_content, pretty_json)
+
 
 # --- AUTHENTICATION LAYER (ASYNC) ---
 
