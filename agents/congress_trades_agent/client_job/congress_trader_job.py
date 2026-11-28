@@ -1,15 +1,14 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 import json
 import os
 import re
-import smtplib
 import sys
 from typing import Any, Dict, List
 
 import httpx
+from sendgrid import SendGridAPIClient
+from sendgrid.helpers.mail import From, HtmlContent, Mail, PlainTextContent, Subject, To
 
 # --- Configuration (Congress Trades Agent) ---
 APP_URL = os.environ.get(
@@ -21,6 +20,9 @@ SESSION_ID = f"session_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
 APP_NAME = "congress_trades_agent"
 
 SUBJECT_PREFIX = os.environ.get("EMAIL_SUBJECT_PREFIX", "[CONGRESS_TRADES_AGENT]")
+SENDER_EMAIL = os.environ.get("SENDGRID_FROM_EMAIL", "gcp_cloud_mm@outlook.com")
+SENDER_NAME = os.environ.get("SENDGRID_FROM_NAME", "GCP Cloud Core System")
+RECEIVER_EMAIL = os.environ.get("REPORT_EMAIL", "mmistroni@gmail.com")
 
 
 def _format_subject(target_date_str: str, status: str, count: int = 0) -> str:
@@ -29,49 +31,54 @@ def _format_subject(target_date_str: str, status: str, count: int = 0) -> str:
   return f"{SUBJECT_PREFIX} | {target_date_str} | {status}"
 
 
-# --- EMAIL NOTIFICATION LAYER (GMAIL SMTP) ---
+# --- EMAIL NOTIFICATION LAYER (SENDGRID) ---
 
 
 def send_strategy_report(subject: str, html_body: str, json_payload: str) -> None:
-  """Synchronous worker that dispatches an HTML + JSON report via Gmail SMTP."""
-  smtp_server = "smtp.gmail.com"
-  smtp_port = 587
-  primary_email = os.environ.get("REPORT_EMAIL", "mmistroni@gmail.com")
-  app_password = (
-      os.getenv("EMAIL_PASSWORD", "").replace(" ", "")
-      if os.getenv("EMAIL_PASSWORD")
-      else ""
-  )
-
-  if not app_password:
+  """Synchronous worker that dispatches an HTML + plain-text JSON report via SendGrid."""
+  sendgrid_key = os.environ.get("SENDGRID_API_KEY")
+  if not sendgrid_key:
     print(
-        "⚠️ [EMAIL] EMAIL_PASSWORD environment variable is not set! Skipping"
+        "⚠️ [EMAIL] SENDGRID_API_KEY environment variable is not set! Skipping"
         " email dispatch."
     )
     return
 
-  msg = MIMEMultipart("alternative")
-  msg["From"] = primary_email
-  msg["To"] = primary_email
-  msg["Subject"] = subject
-
   plain_text = (
       f"Subject: {subject}\n"
-      f"Analysis Date: {subject}\n\n"
+      f"Session ID: {SESSION_ID}\n\n"
       f"JSON Result:\n{json_payload}\n"
   )
-  msg.attach(MIMEText(plain_text, "plain"))
-  msg.attach(MIMEText(html_body, "html"))
+
+  message = Mail(
+      from_email=From(SENDER_EMAIL, SENDER_NAME),
+      to_emails=To(RECEIVER_EMAIL),
+      subject=Subject(subject),
+      plain_text_content=PlainTextContent(plain_text),
+      html_content=HtmlContent(html_body),
+  )
 
   try:
-    print(f"📤 [EMAIL] Transmitting report to {primary_email} via Gmail SMTP...")
-    with smtplib.SMTP(smtp_server, SMTP_PORT) as server:
-      server.starttls()
-      server.login(primary_email, app_password)
-      server.sendmail(primary_email, primary_email, msg.as_string())
-    print("📨 [EMAIL] Report sent successfully via Gmail SMTP!")
+    print(
+        f"📤 [EMAIL] Transmitting report from {SENDER_EMAIL} to"
+        f" {RECEIVER_EMAIL} via SendGrid..."
+    )
+    sg = SendGridAPIClient(sendgrid_key)
+    response = sg.send(message)
+    if response.status_code in (200, 201, 202):
+      print(
+          f"📨 [EMAIL] Report sent successfully via SendGrid (status"
+          f" {response.status_code})!"
+      )
+    else:
+      print(
+          f"⚠️ [EMAIL] Unexpected SendGrid API response status:"
+          f" {response.status_code}"
+      )
   except Exception as e:
-    print(f"❌ [EMAIL] Failed to send email via SMTP to {primary_email}: {e}")
+    print(
+        f"❌ [EMAIL] Failed to send email via SendGrid to {RECEIVER_EMAIL}: {e}"
+    )
 
 
 def _extract_json_payload(raw_text: str, target_date_str: str) -> Dict[str, Any]:
@@ -113,7 +120,7 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
 def build_summary_email_and_send(
     result_obj: Dict[str, Any], target_date_str: str, is_error: bool = False
 ) -> None:
-  """Constructs a responsive HTML + JSON email and triggers Gmail SMTP dispatch."""
+  """Constructs a responsive HTML + JSON email and triggers SendGrid dispatch."""
   print("============= GENERATING OPERATIONAL SUMMARY EMAIL =============")
   pretty_json = json.dumps(result_obj, indent=2, default=str)
   rows = _extract_rows_for_display(result_obj)
