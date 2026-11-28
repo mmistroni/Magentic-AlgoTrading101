@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+import html
 import json
 import os
 import re
@@ -109,21 +110,93 @@ def _extract_json_payload(raw_text: str, target_date_str: str) -> Dict[str, Any]
     }
 
 
+def _extract_general_commentary(
+    result_obj: Dict[str, Any], is_error: bool = False
+) -> str:
+  """Extracts pipeline-level commentary from step_3_short_circuit_gate or error fields."""
+  if is_error:
+    err_msg = result_obj.get("error")
+    return (
+        f"Pipeline execution encountered an error: {err_msg}"
+        if err_msg
+        else "Pipeline execution encountered an error."
+    )
+
+  pipeline_stages = result_obj.get("pipeline_stages")
+  if isinstance(pipeline_stages, dict):
+    gate = pipeline_stages.get("step_3_short_circuit_gate")
+    if isinstance(gate, dict):
+      reason = gate.get("reason")
+      decision = gate.get("decision")
+      if reason and decision:
+        return f"[{decision}] {reason}"
+      if reason:
+        return str(reason)
+
+  for key in ("commentary", "summary", "overview"):
+    val = result_obj.get(key)
+    if isinstance(val, str) and val.strip():
+      return val.strip()
+
+  return "No general pipeline commentary was returned for this run."
+
+
 def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
+  # 1. Check nested pipeline_stages -> step_4_trade_synthesis -> decisions
+  pipeline_stages = result_obj.get("pipeline_stages")
+  if isinstance(pipeline_stages, dict):
+    step_4 = pipeline_stages.get("step_4_trade_synthesis")
+    if isinstance(step_4, dict):
+      decisions = step_4.get("decisions")
+      if (
+          isinstance(decisions, list)
+          and decisions
+          and isinstance(decisions[0], dict)
+      ):
+        return decisions
+
+  # 2. Fallback to top-level keys
   for key in ("signals", "decisions", "candidates", "items"):
     val = result_obj.get(key)
     if isinstance(val, list) and val and isinstance(val[0], dict):
       return val
+
   return []
+
+
+def _format_valuation_cell(row: Dict[str, Any]) -> str:
+  valuation = row.get("valuation")
+  price = row.get("price")
+
+  val_str = html.escape(str(valuation)) if valuation is not None else "N/A"
+  if price is not None:
+    price_str = html.escape(str(price))
+    return (
+        f"<strong>{val_str}</strong><br>"
+        f"<span style='font-size: 11px; color: #555555;'>Price: {price_str}</span>"
+    )
+  return f"<strong>{val_str}</strong>"
 
 
 def build_summary_email_and_send(
     result_obj: Dict[str, Any], target_date_str: str, is_error: bool = False
 ) -> None:
-  """Constructs a responsive HTML + JSON email and triggers SendGrid dispatch."""
+  """Constructs a responsive HTML + JSON email with general commentary and per-ticker valuation."""
   print("============= GENERATING OPERATIONAL SUMMARY EMAIL =============")
   pretty_json = json.dumps(result_obj, indent=2, default=str)
+  general_commentary = _extract_general_commentary(result_obj, is_error=is_error)
   rows = _extract_rows_for_display(result_obj)
+
+  commentary_block = f"""
+    <div style="padding: 14px 16px; background-color: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #1a365d; border-radius: 4px; margin-bottom: 18px;">
+        <div style="font-size: 12px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px; color: #1a365d; margin-bottom: 6px;">
+            General Commentary
+        </div>
+        <p style="margin: 0; font-size: 13px; color: #1e293b; line-height: 1.45;">
+            {html.escape(general_commentary)}
+        </p>
+    </div>
+    """
 
   if is_error:
     subject_str = _format_subject(target_date_str, "ERROR")
@@ -160,23 +233,33 @@ def build_summary_email_and_send(
 
       score = r.get("conviction_score", r.get("confidence_score", "N/A"))
       reasoning = r.get("reasoning", r.get("rationale", "N/A"))
+      ticker = html.escape(str(r.get("ticker", "N/A")))
+      action_escaped = html.escape(action)
+      score_escaped = html.escape(str(score))
+      reasoning_escaped = html.escape(str(reasoning))
+      valuation_cell = _format_valuation_cell(r)
 
       table_rows += f"""
             <tr style="background-color: {bg_color}; color: {text_color}; font-size: 13px;">
-                <td style="padding: 10px; border: 1px solid #ddd; font-weight: bold;">{r.get('ticker', 'N/A')}</td>
-                <td style="padding: 10px; border: 1px solid #ddd; text-align: center; font-weight: bold;">{action}</td>
-                <td style="padding: 10px; border: 1px solid #ddd; text-align: center; font-weight: bold;">{score}</td>
-                <td style="padding: 10px; border: 1px solid #ddd; line-height: 1.4;">{reasoning}</td>
+                <td style="padding: 10px; border: 1px solid #ddd; font-weight: bold;">{ticker}</td>
+                <td style="padding: 10px; border: 1px solid #ddd; text-align: center; font-weight: bold;">{action_escaped}</td>
+                <td style="padding: 10px; border: 1px solid #ddd; text-align: center; font-weight: bold;">{score_escaped}</td>
+                <td style="padding: 10px; border: 1px solid #ddd; text-align: center;">{valuation_cell}</td>
+                <td style="padding: 10px; border: 1px solid #ddd; line-height: 1.4;">{reasoning_escaped}</td>
             </tr>
             """
 
     display_content = f"""
-        <table style="width: 100%; border-collapse: collapse; min-width: 500px;">
+        <h3 style="color: #1a365d; font-size: 16px; margin: 0 0 10px 0;">
+            Ticker Decisions &amp; Valuation
+        </h3>
+        <table style="width: 100%; border-collapse: collapse; min-width: 560px;">
             <thead>
                 <tr style="background-color: #1a365d; color: white; text-align: left;">
                     <th style="padding: 12px; border: 1px solid #ddd;">Ticker</th>
                     <th style="padding: 12px; border: 1px solid #ddd; text-align: center;">Action</th>
                     <th style="padding: 12px; border: 1px solid #ddd; text-align: center;">Score</th>
+                    <th style="padding: 12px; border: 1px solid #ddd; text-align: center;">Valuation</th>
                     <th style="padding: 12px; border: 1px solid #ddd;">Summary</th>
                 </tr>
             </thead>
@@ -192,12 +275,13 @@ def build_summary_email_and_send(
         <h2 style="color: #1a365d; border-bottom: 2px solid #1a365d; padding-bottom: 10px; font-size: 20px;">
             Congress Trades Agent Execution Report
         </h2>
-        <p style="font-size: 13px; margin: 4px 0;"><strong>Analysis Date:</strong> {target_date_str}</p>
-        <p style="font-size: 13px; margin: 4px 0;"><strong>Session ID:</strong> <code>{SESSION_ID}</code></p>
+        <p style="font-size: 13px; margin: 4px 0;"><strong>Analysis Date:</strong> {html.escape(target_date_str)}</p>
+        <p style="font-size: 13px; margin: 4px 0;"><strong>Session ID:</strong> <code>{html.escape(SESSION_ID)}</code></p>
         <br>
+        {commentary_block}
         {display_content}
         <h3>JSON Result</h3>
-        <pre style="background-color: #f4f6f8; padding: 14px; border-radius: 6px; border: 1px solid #d0d7de; font-size: 12px; overflow-x: auto;">{pretty_json}</pre>
+        <pre style="background-color: #f4f6f8; padding: 14px; border-radius: 6px; border: 1px solid #d0d7de; font-size: 12px; overflow-x: auto;">{html.escape(pretty_json)}</pre>
         <p style="font-size: 11px; color: #7f8c8d; border-top: 1px solid #eeeeee; padding-top: 10px;">
             Automated Quantitative Signal • Congress Trades Agent Cloud Run Job
         </p>
