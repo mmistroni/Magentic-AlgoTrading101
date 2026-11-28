@@ -110,10 +110,12 @@ def _extract_json_payload(raw_text: str, target_date_str: str) -> Dict[str, Any]
     }
 
 
+# --- PIPELINE COMMENTARY & DISPLAY LAYER ---
+
 def _extract_general_commentary(
     result_obj: Dict[str, Any], is_error: bool = False
 ) -> str:
-  """Extracts pipeline-level commentary from step_3_short_circuit_gate or error fields."""
+  """Extracts pipeline-level commentary from asymmetric flags, gate reason, or error fields."""
   if is_error:
     err_msg = result_obj.get("error")
     return (
@@ -122,16 +124,26 @@ def _extract_general_commentary(
         else "Pipeline execution encountered an error."
     )
 
+  notes: List[str] = []
+
   pipeline_stages = result_obj.get("pipeline_stages")
   if isinstance(pipeline_stages, dict):
     gate = pipeline_stages.get("step_3_short_circuit_gate")
-    if isinstance(gate, dict):
-      reason = gate.get("reason")
+    if isinstance(gate, dict) and gate.get("reason"):
       decision = gate.get("decision")
-      if reason and decision:
-        return f"[{decision}] {reason}"
-      if reason:
-        return str(reason)
+      notes.append(
+          f"[{decision}] {gate['reason']}" if decision else str(gate["reason"])
+      )
+
+  for section_key in ("congressional_research", "insider_analysis"):
+    section = result_obj.get(section_key)
+    if isinstance(section, dict):
+      flags = section.get("asymmetric_flags")
+      if isinstance(flags, list):
+        notes.extend(str(f).strip() for f in flags if str(f).strip())
+
+  if notes:
+    return " | ".join(notes)
 
   for key in ("commentary", "summary", "overview"):
     val = result_obj.get(key)
@@ -142,7 +154,14 @@ def _extract_general_commentary(
 
 
 def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
-  # 1. Check nested pipeline_stages -> step_4_trade_synthesis -> decisions
+  # 1. Check trade_synthesis -> evaluation_matrix
+  trade_synthesis = result_obj.get("trade_synthesis")
+  if isinstance(trade_synthesis, dict):
+    matrix = trade_synthesis.get("evaluation_matrix")
+    if isinstance(matrix, list) and matrix and isinstance(matrix[0], dict):
+      return matrix
+
+  # 2. Check nested pipeline_stages -> step_4_trade_synthesis -> decisions
   pipeline_stages = result_obj.get("pipeline_stages")
   if isinstance(pipeline_stages, dict):
     step_4 = pipeline_stages.get("step_4_trade_synthesis")
@@ -155,7 +174,7 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
       ):
         return decisions
 
-  # 2. Fallback to top-level keys
+  # 3. Fallback to top-level keys
   for key in ("signals", "decisions", "candidates", "items"):
     val = result_obj.get(key)
     if isinstance(val, list) and val and isinstance(val[0], dict):
@@ -165,15 +184,21 @@ def _extract_rows_for_display(result_obj: Dict[str, Any]) -> List[Dict[str, Any]
 
 
 def _format_valuation_cell(row: Dict[str, Any]) -> str:
-  valuation = row.get("valuation")
+  valuation = row.get("valuation_verdict") or row.get("valuation")
   price = row.get("price")
+  pe_ratio = row.get("pe_ratio")
 
   val_str = html.escape(str(valuation)) if valuation is not None else "N/A"
+  details: List[str] = []
   if price is not None:
-    price_str = html.escape(str(price))
+    details.append(f"Price: {html.escape(str(price))}")
+  if pe_ratio is not None:
+    details.append(f"P/E: {html.escape(str(pe_ratio))}")
+
+  if details:
     return (
         f"<strong>{val_str}</strong><br>"
-        f"<span style='font-size: 11px; color: #555555;'>Price: {price_str}</span>"
+        f"<span style='font-size: 11px; color: #555555;'>{' · '.join(details)}</span>"
     )
   return f"<strong>{val_str}</strong>"
 
@@ -232,7 +257,7 @@ def build_summary_email_and_send(
         bg_color, text_color = "#f8f9fa", "#495057"
 
       score = r.get("conviction_score", r.get("confidence_score", "N/A"))
-      reasoning = r.get("reasoning", r.get("rationale", "N/A"))
+      reasoning = r.get("rationale", r.get("reasoning", "N/A"))
       ticker = html.escape(str(r.get("ticker", "N/A")))
       action_escaped = html.escape(action)
       score_escaped = html.escape(str(score))
@@ -290,7 +315,6 @@ def build_summary_email_and_send(
     """
 
   send_strategy_report(subject_str, html_content, pretty_json)
-
 
 # --- AUTHENTICATION LAYER (ASYNC) ---
 
