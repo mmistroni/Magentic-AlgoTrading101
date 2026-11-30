@@ -4,6 +4,7 @@ import math
 from datetime import date, datetime
 import numpy as np
 import pandas as pd
+from datetime import date, datetime, timezone
 from google.cloud import bigquery
 from ingest_fmp.pipeline import (
     run_eod_screener,
@@ -35,13 +36,16 @@ PIPELINE_LABELS = {
     "new_highs": "new_highs",
 }
 
-
-def _normalize_and_tag_rows(results, pipeline_key: str):
+def _normalize_and_tag_rows(results, pipeline_key: str, cob_date: str | None = None):
     label = PIPELINE_LABELS.get(pipeline_key, pipeline_key)
-    now_iso = datetime.utcnow().isoformat()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    cob = cob_date or now_dt.date().isoformat()
 
     if isinstance(results, pd.DataFrame):
         df = results.copy()
+        if "cob" not in df.columns:
+            df["cob"] = cob
         if "strategy_name" not in df.columns:
             df["strategy_name"] = label
         if "timestamp" not in df.columns:
@@ -58,12 +62,12 @@ def _normalize_and_tag_rows(results, pipeline_key: str):
                 row = {"symbol": item}
             else:
                 continue
+            row.setdefault("cob", cob)
             row["conviction_label"] = label
             normalized.append(row)
         return normalized
 
     return results
-
 
 def _to_json_safe(value):
     if value is None:
