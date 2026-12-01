@@ -87,19 +87,21 @@ def get_extra_watchlist(limit: int = None) -> list[dict]:
     return final_watchlist
 
 
-def run_market_down_pipeline(limit: int = None) -> list:
+def run_market_down_pipeline(limit: int = None) -> list[dict]:
     start_time = time.time()
     print("⏱️ [Market Down] Starting pipeline execution...", flush=True)
-    
+
     client = FMPClient()
     market_down_params = {
         "exchange": "NASDAQ",
         "marketCapMoreThan": 2000000000,  # Mid cap over $2B
         "country": "US",
+        "isEtf": "false",
+        "isFund": "false",
         "isActivelyTrading": "true",
-        "limit": limit if limit is not None else DEFAULT_LIMIT
+        "limit": limit if limit is not None else DEFAULT_LIMIT,
     }
-    
+
     print("📡 [Market Down] Step 1: Fetching descriptive universe...", flush=True)
     raw_data = client.get_company_screener(market_down_params)
 
@@ -108,48 +110,61 @@ def run_market_down_pipeline(limit: int = None) -> list:
         return []
 
     df = pd.DataFrame(raw_data)
-    
-    if "shortFloat" in df.columns:
-        df = df[df["shortFloat"] > 0.20]
-        
-    if "symbol" not in df.columns:
+    if "symbol" not in df.columns or df.empty:
         return []
-        
-    symbols = df["symbol"].tolist()
-    print(f"📊 [Market Down] Descriptive universe secured: {len(symbols)} tickers.", flush=True)
 
-    # 2. Fundamentals (Negative EPS)
+    df = df.dropna(subset=["symbol"])
+    if "shortFloat" in df.columns:
+        df = df[pd.to_numeric(df["shortFloat"], errors="coerce") > 0.20]
+
+    candidates = df.to_dict(orient="records")
+    print(f"📊 [Market Down] Descriptive universe secured: {len(candidates)} tickers.", flush=True)
+
+    now_iso = pd.Timestamp.now("UTC").isoformat()
+    for candidate in candidates:
+        candidate["strategy_name"] = "market_down"
+        candidate["timestamp"] = now_iso
+        print(f"🔖 [Market Down] Tagging candidate: {candidate}", flush=True)
+
+    # --- Step 2: Fundamental Validation (Negative EPS) ---
     print("🔬 [Market Down] Step 2: Fundamental validation (Negative EPS)...", flush=True)
     fund_validator = MarketDownFundamentalValidator(client)
     filtered_funds = []
-    for i, sym in enumerate(symbols):
+    for i, candidate in enumerate(candidates):
         if i > 0 and i % 100 == 0:
-            print(f"⏳ [Market Down] Fundamental progress: {i}/{len(symbols)}...", flush=True)
+            print(f"⏳ [Market Down] Fundamental progress: {i}/{len(candidates)}...", flush=True)
         try:
-            if fund_validator.evaluate({"symbol": sym}):
-                filtered_funds.append(sym)
-        except Exception:
+            print(f"🔍 [Market Down] Evaluating fund candidate: {candidate}", flush=True)
+            result = fund_validator.evaluate(candidate)
+            if result:
+                filtered_funds.append(result if isinstance(result, dict) else candidate)
+        except Exception as exc:
+            logger.warning("Market Down fundamental error for %s: %s", candidate.get("symbol"), exc)
             continue
-            
+
     print(f"✅ [Market Down] {len(filtered_funds)} tickers passed fundamental checks.", flush=True)
 
-    # 3. Technicals (Price < SMA20)
+    # --- Step 3: Technical Validation (Price < SMA20) ---
     print("📉 [Market Down] Step 3: Technical validation (Price < SMA20)...", flush=True)
     tech_validator = BearishTechnicalValidator(client)
     final_results = []
-    for i, sym in enumerate(filtered_funds):
+    for i, candidate in enumerate(filtered_funds):
         if i > 0 and i % 10 == 0:
             print(f"⏳ [Market Down] Technical progress: {i}/{len(filtered_funds)}...", flush=True)
         try:
-            if tech_validator.evaluate({"symbol": sym}):
-                final_results.append(sym)
-        except Exception:
+            print(f"🔍 [Market Down] Evaluating tech candidate: {candidate}", flush=True)
+            result = tech_validator.evaluate(candidate)
+            if result:
+                final_results.append(result if isinstance(result, dict) else candidate)
+        except Exception as exc:
+            logger.warning("Market Down technical error for %s: %s", candidate.get("symbol"), exc)
             continue
 
     elapsed = time.time() - start_time
-    print(f"✨ [Market Down] Pipeline complete in {elapsed:.2f} seconds. Final watchlist: {final_results}", flush=True)
+    print(f"✨ [Market Down] Pipeline complete in {elapsed:.2f} seconds. Final records: {len(final_results)}", flush=True)
+    if final_results:
+        print(f"Sample record from Market Down: {final_results[0]}", flush=True)
     return final_results
-
 
 def run_high_growth_float_watchlist(limit: int = None) -> list:
     start_time = time.time()

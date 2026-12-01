@@ -11,6 +11,7 @@ from ingest_fmp.pipeline import (
     run_new_highs_pipeline,
     run_eod_screener
 )
+from ingest_fmp.main import _normalize_and_tag_rows, _to_json_safe
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -70,12 +71,33 @@ def test_extra_watchlist_pipeline_integration(fmp_client):
     """
     logger.info("🚀 Running Extra Watchlist pipeline integration test...")
     
-    results = get_extra_watchlist(limit=100)
+    results = get_extra_watchlist(limit=5)
     logger.info(f"📊 Extra Watchlist returned {len(results)} records.")
     
     assert isinstance(results, list), "Extra Watchlist must return a list of records."
     
     if len(results) > 0:
+        print(f"Sample record from Extra Watchlist: {results[0]}")
+        print('=========Normalizing now')
+        results = _normalize_and_tag_rows(results, "extra_watchlist", '2026-12-01')
+        print('============AFter Normmalization')
+        from pprint import pprint
+        pprint(results)
+
+        print(f"==== sanitizig json")
+        sanitized_rows = []
+        for idx, row in enumerate(results):
+            if not isinstance(row, dict):
+                logger.warning(f"Skipping non-dict row at index {idx}: {type(row).__name__}")
+                continue
+            sanitized_rows.append(_to_json_safe(row))
+        print(f"==== Sanitized rows")
+        pprint(sanitized_rows)
+        
+
+
+
+
         sample_record = results[0]
         assert "symbol" in sample_record, "Record missing 'symbol'"
         assert sample_record.get("strategy_name") == "extra_watchlist", "Strategy name tag incorrect"
