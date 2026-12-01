@@ -44,6 +44,7 @@ def get_extra_watchlist(limit: int = None) -> list[dict]:
     
     # Stamp strategy metadata onto each record bag
     for candidate in candidates:
+        print(f"🔖 [Extra Watchlist] Tagging candidate: {candidate}", flush=True)
         candidate["strategy_name"] = "extra_watchlist"
         candidate["timestamp"] = pd.Timestamp.utcnow().isoformat()
 
@@ -56,6 +57,7 @@ def get_extra_watchlist(limit: int = None) -> list[dict]:
         if i > 0 and i % 100 == 0:
             print(f"⏳ [Extra Watchlist] Fundamental progress: {i}/{len(candidates)}...", flush=True)
         try:
+            print(f"🔍 [Extra Watchlist] Evaluating fund candidate: {candidate}", flush=True)
             result = fund_validator.evaluate(candidate)
             if result:
                 fundamentally_sound.append(result)
@@ -73,6 +75,7 @@ def get_extra_watchlist(limit: int = None) -> list[dict]:
         if i > 0 and i % 100 == 0:
             print(f"⏳ [Extra Watchlist] Technical progress: {i}/{len(fundamentally_sound)}...", flush=True)
         try:
+            print(f"🔍 [Extra Watchlist] Evaluating tech candidate: {candidate}", flush=True)
             result = tech_validator.evaluate(candidate)
             if result:
                 final_watchlist.append(result)

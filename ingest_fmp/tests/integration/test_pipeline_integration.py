@@ -34,6 +34,9 @@ def test_eod_screener_pipeline_integration(fmp_client):
     results = run_eod_screener(limit=100)  # Limit to 100 for testing purposes
     logger.info(f"📊 EOD Screener returned {len(results)} records.")
     
+    print(f'Results is : {results}')
+
+
     assert isinstance(results, list), "EOD screener must return a list of records."
     
     if len(results) > 0:
