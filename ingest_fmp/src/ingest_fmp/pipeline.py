@@ -329,12 +329,12 @@ def run_swing_trading_pipeline(limit: int = None) -> list[dict]:
         print(f"Sample record from Swing Trading: {final_watchlist[0]}", flush=True)
     return final_watchlist
 
-def run_new_highs_pipeline(limit: int = None) -> list:
+def run_new_highs_pipeline(limit: int = None) -> list[dict]:
     start_time = time.time()
     print("⏱️ [New Highs] Starting pipeline execution...", flush=True)
-    
+
     client = FMPClient()
-    
+
     print("📡 [New Highs] Step 1: Descriptive filters...", flush=True)
     base_params = {
         "marketCapMoreThan": 300000000,
@@ -344,27 +344,37 @@ def run_new_highs_pipeline(limit: int = None) -> list:
         "isEtf": "false",
         "isFund": "false",
         "isActivelyTrading": "true",
-        "limit": limit if limit is not None else DEFAULT_LIMIT
+        "limit": limit if limit is not None else DEFAULT_LIMIT,
     }
-    
+
     raw_data = client.get_company_screener(base_params)
     if not raw_data:
         print("⚠️ [New Highs] No data returned for screener.", flush=True)
         return []
 
     df = pd.DataFrame(raw_data)
-    
-    if "relativeVolume" in df.columns:
-        df = df[df["relativeVolume"] > 1.0]
+    if "symbol" not in df.columns or df.empty:
+        return []
 
-    symbols = df["symbol"].tolist() if "symbol" in df.columns else []
-    print(f"📊 [New Highs] Screened {len(symbols)} candidates. Evaluating live quotes & 52-week highs...", flush=True)
+    df = df.dropna(subset=["symbol"])
+    if "relativeVolume" in df.columns:
+        df = df[pd.to_numeric(df["relativeVolume"], errors="coerce") > 1.0]
+
+    now_iso = pd.Timestamp.now("UTC").isoformat()
+    candidates = [
+        {**rec, "strategy_name": "new_highs", "timestamp": now_iso}
+        for rec in df.to_dict(orient="records")
+    ]
+    print(f"📊 [New Highs] Screened {len(candidates)} candidates. Evaluating live quotes & 52-week highs...", flush=True)
 
     # --- Step 1b: Quote & New High Filtering ---
     new_high_candidates = []
-    for i, symbol in enumerate(symbols):
+    for i, candidate in enumerate(candidates):
         if i > 0 and i % 100 == 0:
-            print(f"⏳ [New Highs] Quote check progress: {i}/{len(symbols)}...", flush=True)
+            print(f"⏳ [New Highs] Quote check progress: {i}/{len(candidates)}...", flush=True)
+        symbol = candidate.get("symbol") or candidate.get("ticker", "")
+        if not symbol:
+            continue
         try:
             quote_data = client.get_quote(symbol)
             if not quote_data:
@@ -374,11 +384,16 @@ def run_new_highs_pipeline(limit: int = None) -> list:
             open_price = q.get("open", 0)
             prev_close = q.get("previousClose", 0)
             year_high = q.get("yearHigh", 0)
-            
+
             if year_high and price and open_price and prev_close:
                 if price > prev_close and price > open_price and price >= year_high * 0.99:
-                    new_high_candidates.append(symbol)
-        except Exception:
+                    candidate["quote_price"] = price
+                    candidate["open"] = open_price
+                    candidate["previousClose"] = prev_close
+                    candidate["year_high"] = year_high
+                    new_high_candidates.append(candidate)
+        except Exception as exc:
+            logger.warning("New Highs quote check error for %s: %s", symbol, exc)
             continue
 
     print(f"✅ [New Highs] {len(new_high_candidates)} candidates met New High criteria.", flush=True)
@@ -390,17 +405,19 @@ def run_new_highs_pipeline(limit: int = None) -> list:
         min_eps_growth=0.0,
         min_roe=0.0,
         min_gross_margin=0.0,
-        max_institutional_ownership=0.60
+        max_institutional_ownership=0.60,
     )
 
     fundamentally_sound = []
-    for i, sym in enumerate(new_high_candidates):
+    for i, candidate in enumerate(new_high_candidates):
         if i > 0 and i % 100 == 0:
             print(f"⏳ [New Highs] Fundamental progress: {i}/{len(new_high_candidates)}...", flush=True)
         try:
-            if fund_validator.evaluate({"symbol": sym}):
-                fundamentally_sound.append(sym)
-        except Exception:
+            result = fund_validator.evaluate(candidate)
+            if result:
+                fundamentally_sound.append(result if isinstance(result, dict) else candidate)
+        except Exception as exc:
+            logger.warning("New Highs fund validation error for %s: %s", candidate.get("symbol"), exc)
             continue
 
     print(f"✅ [New Highs] {len(fundamentally_sound)} symbols passed fundamental checks.", flush=True)
@@ -409,18 +426,22 @@ def run_new_highs_pipeline(limit: int = None) -> list:
     print("📈 [New Highs] Step 3: Technical validation...", flush=True)
     tech_validator = TechnicalValidator(client)
     final_watchlist = []
-    
-    for i, sym in enumerate(fundamentally_sound):
+
+    for i, candidate in enumerate(fundamentally_sound):
         if i > 0 and i % 10 == 0:
             print(f"⏳ [New Highs] Technical progress: {i}/{len(fundamentally_sound)}...", flush=True)
         try:
-            if tech_validator.evaluate({"symbol": sym}):
-                final_watchlist.append(sym)
-        except Exception:
+            result = tech_validator.evaluate(candidate)
+            if result:
+                final_watchlist.append(result if isinstance(result, dict) else candidate)
+        except Exception as exc:
+            logger.warning("New Highs tech validation error for %s: %s", candidate.get("symbol"), exc)
             continue
 
     elapsed = time.time() - start_time
-    print(f"✨ [New Highs] Pipeline complete in {elapsed:.2f} seconds. Final watchlist: {final_watchlist}", flush=True)
+    print(f"✨ [New Highs] Pipeline complete in {elapsed:.2f} seconds. Final records: {len(final_watchlist)}", flush=True)
+    if final_watchlist:
+        print(f"Sample record from New Highs: {final_watchlist[0]}", flush=True)
     return final_watchlist
 
 
