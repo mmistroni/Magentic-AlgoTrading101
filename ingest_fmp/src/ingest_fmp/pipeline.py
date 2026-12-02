@@ -166,12 +166,15 @@ def run_market_down_pipeline(limit: int = None) -> list[dict]:
         print(f"Sample record from Market Down: {final_results[0]}", flush=True)
     return final_results
 
-def run_high_growth_float_watchlist(limit: int = None) -> list:
+def run_high_growth_float_watchlist(
+    limit: int = None,
+    run_technicals: bool = True,
+) -> list[dict]:
     start_time = time.time()
     print("⏱️ [High Growth Float] Starting pipeline execution...", flush=True)
-    
+
     client = FMPClient()
-    
+
     print("📡 [High Growth Float] Step 1: Descriptive screener & float filtering...", flush=True)
     base_params = {
         "priceMoreThan": 5,
@@ -180,21 +183,28 @@ def run_high_growth_float_watchlist(limit: int = None) -> list:
         "isEtf": "false",
         "isFund": "false",
         "isActivelyTrading": "true",
-        "limit": limit if limit is not None else DEFAULT_LIMIT
+        "limit": limit if limit is not None else DEFAULT_LIMIT,
     }
-    
+
     raw_data = client.get_company_screener(base_params)
     if not raw_data:
         print("⚠️ [High Growth Float] No data returned from screener.", flush=True)
         return []
 
     df = pd.DataFrame(raw_data)
-    
+    if "symbol" not in df.columns or df.empty:
+        return []
+
+    df = df.dropna(subset=["symbol"])
     if "floatShares" in df.columns:
-        df = df[df["floatShares"] < 50000000]
-        
-    symbols = df["symbol"].tolist() if "symbol" in df.columns else []
-    print(f"📊 [High Growth Float] Filtered down to {len(symbols)} candidates after float check.", flush=True)
+        df = df[pd.to_numeric(df["floatShares"], errors="coerce") < 50000000]
+
+    now_iso = pd.Timestamp.now("UTC").isoformat()
+    candidates = [
+        {**rec, "strategy_name": "high_growth_float", "timestamp": now_iso}
+        for rec in df.to_dict(orient="records")
+    ]
+    print(f"📊 [High Growth Float] Filtered down to {len(candidates)} candidates after float check.", flush=True)
 
     print("🔬 [High Growth Float] Step 2: Fundamental validation...", flush=True)
     validator = FundamentalValidator(
@@ -202,23 +212,47 @@ def run_high_growth_float_watchlist(limit: int = None) -> list:
         min_eps_growth=0.20,
         min_roe=0.15,
         min_gross_margin=0.0,
-        max_institutional_ownership=0.80
+        max_institutional_ownership=0.80,
     )
 
-    final_watchlist = []
-    for i, sym in enumerate(symbols):
+    fundamentally_sound = []
+    for i, candidate in enumerate(candidates):
         if i > 0 and i % 100 == 0:
-            print(f"⏳ [High Growth Float] Progress: {i}/{len(symbols)}...", flush=True)
+            print(f"⏳ [High Growth Float] Fundamental progress: {i}/{len(candidates)}...", flush=True)
         try:
-            if validator.evaluate({"symbol": sym}):
-                final_watchlist.append(sym)
-        except Exception:
+            result = validator.evaluate(candidate)
+            if result:
+                fundamentally_sound.append(result if isinstance(result, dict) else candidate)
+        except Exception as exc:
+            logger.warning("High Growth Float fund validation error for %s: %s", candidate.get("symbol"), exc)
+            continue
+
+    print(f"✅ [High Growth Float] {len(fundamentally_sound)} candidates passed fundamental checks.", flush=True)
+
+    if not run_technicals:
+        elapsed = time.time() - start_time
+        print(f"✨ [High Growth Float] Pipeline complete in {elapsed:.2f} seconds. Final records: {len(fundamentally_sound)}", flush=True)
+        return fundamentally_sound
+
+    print("📈 [High Growth Float] Step 3: Technical validation...", flush=True)
+    tech_validator = TechnicalValidator(client)
+    final_watchlist = []
+    for i, candidate in enumerate(fundamentally_sound):
+        if i > 0 and i % 100 == 0:
+            print(f"⏳ [High Growth Float] Technical progress: {i}/{len(fundamentally_sound)}...", flush=True)
+        try:
+            result = tech_validator.evaluate(candidate)
+            if result:
+                final_watchlist.append(result if isinstance(result, dict) else candidate)
+        except Exception as exc:
+            logger.warning("High Growth Float tech validation error for %s: %s", candidate.get("symbol"), exc)
             continue
 
     elapsed = time.time() - start_time
-    print(f"✨ [High Growth Float] Pipeline complete in {elapsed:.2f} seconds. Final watchlist: {final_watchlist}", flush=True)
+    print(f"✨ [High Growth Float] Pipeline complete in {elapsed:.2f} seconds. Final records: {len(final_watchlist)}", flush=True)
+    if final_watchlist:
+        print(f"Sample record from High Growth Float: {final_watchlist[0]}", flush=True)
     return final_watchlist
-
 
 def run_swing_trading_pipeline(limit: int = None) -> list[dict]:
     start_time = time.time()
