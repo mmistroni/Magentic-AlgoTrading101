@@ -6,6 +6,14 @@ import requests
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
 from google.cloud import bigquery
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from google.cloud import bigquery
+
+from .schemas import InsiderTrade, InsiderTradingReport
+
+
 
 # Configure destination from environment variables or defaults
 PROJECT_ID = "datascience-projects"
@@ -167,131 +175,105 @@ def get_fmp_news(
 
 
 # -----------------------------------------------------------------------------
+KEY_ROLES = ("CEO", "CFO", "COO", "PRESIDENT", "DIRECTOR")
+
+
+def load_sql_query(filename: str = "insider_trades.sql") -> str:
+    """Reads a SQL query from ../resources/<filename> relative to this script."""
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    sql_path = os.path.normpath(os.path.join(current_dir, "..", "resources", filename))
+    with open(sql_path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def _normalize_date(as_of_date: str | None) -> str:
+    """Normalize 'YYYY-MM-DD' or timestamp strings to 'YYYY-MM-DD'."""
+    if not as_of_date:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    date_part = as_of_date.strip()[:10]
+    datetime.strptime(date_part, "%Y-%m-%d")
+    return date_part
+
+
 def get_bearish_insider_sales(
     ticker: str,
     days_back: int = 180,
     min_value: int = 250_000,
-    as_of_date: str | None = None
+    as_of_date: str | None = None,
+    bq_client: bigquery.Client | None = None,
 ) -> InsiderTradingReport:
     """
-    Fetch insider S-Sales for management.
-
-    AGENT INSTRUCTIONS:
-    • Live (as_of_date=None): calls FMP /api/v4/insider-trading.
-    • Historical (as_of_date set): queries BQ table `form4_master` for
-      filing_date in [as_of_date - days_back, as_of_date], transaction_side='S'.
-
-    Filters (both):
-      – transactionType == 'S-Sale'
-      – shares*price >= min_value
-      – officer_title contains CEO|CFO|COO|PRESIDENT|DIRECTOR
-
-    Returns an InsiderTradingReport.
+    Fetch insider S-Sales for management from BigQuery `form4_master`
+    within `[as_of_date - days_back, as_of_date]`.
     """
-    if as_of_date:
-        client = bigquery.Client(project="datascience-projects")
-        sql = """
-          SELECT filing_date,
-                 owner_name,
-                 officer_title,
-                 transaction_side,
-                 shares,
-                 price
-          FROM `datascience-projects.gcp_shareloader.form4_master`
-          WHERE ticker = @tk
-            AND filing_date BETWEEN
-                DATE_SUB(@dt, INTERVAL @db DAY) AND @dt
-            AND transaction_side = 'S'
-        """
-        job = client.query(
-            sql,
-            job_config=bigquery.QueryJobConfig(
-                query_parameters=[
-                    bigquery.ScalarQueryParameter("tk","STRING",ticker),
-                    bigquery.ScalarQueryParameter("dt","DATE",as_of_date),
-                    bigquery.ScalarQueryParameter("db","INT64",days_back),
-                ]
-            ),
-        )
-        records = list(job.result())
-    else:
-        api_key = os.environ.get("FMP_API_KEY", "")
-        url = (
-            f"https://financialmodelingprep.com/api/v4/insider-trading"
-            f"?symbol={ticker}&apikey={api_key}"
-        )
-        try:
-            records = requests.get(url).json() or []
-        except Exception as e:
-            logging.error(f"get_bearish_insider_sales error: {e}")
-            return InsiderTradingReport(
-                ticker=ticker,
-                total_dollars_dumped=0.0,
-                significant_sales=[],
-                error_message=str(e)
-            )
+    normalized_ticker = ticker.strip().upper()
+    anchor_str = _normalize_date(as_of_date)
+    anchor_date = datetime.strptime(anchor_str, "%Y-%m-%d").date()
+    cutoff_date = anchor_date - timedelta(days=days_back)
 
-    cutoff = (
-        datetime.fromisoformat(as_of_date) if as_of_date else datetime.now()
-    ) - timedelta(days=days_back)
+    raw_query = load_sql_query()
+
+    try:
+        client = bq_client or bigquery.Client(project=PROJECT_ID)
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ScalarQueryParameter("tk", "STRING", normalized_ticker),
+                bigquery.ScalarQueryParameter("dt", "DATE", anchor_str),
+                bigquery.ScalarQueryParameter("db", "INT64", days_back),
+            ]
+        )
+        records = list(client.query(raw_query, job_config=job_config).result())
+    except Exception as exc:
+        logging.error("get_bearish_insider_sales BigQuery error for %s: %s", normalized_ticker, exc)
+        return InsiderTradingReport(
+            ticker=normalized_ticker,
+            total_dollars_dumped=0.0,
+            significant_sales=[],
+            error_message=str(exc),
+        )
 
     total = 0.0
-    sig: list[InsiderTrade] = []
-    roles = {"CEO","CFO","COO","PRESIDENT","DIRECTOR"}
+    significant_sales: list[InsiderTrade] = []
 
-    for tr in records:
-        # LIVE API dict path
-        if isinstance(tr, dict) and "transactionDate" in tr:
-            # Only consider S-Sale transactions
-            if tr.get("transactionType") != "S-Sale":
-                continue
+    for row in records:
+        filing_date = row.filing_date if hasattr(row, "filing_date") else row["filing_date"]
+        owner_name = (row.owner_name if hasattr(row, "owner_name") else row["owner_name"]) or ""
+        officer_title = (
+            (row.officer_title if hasattr(row, "officer_title") else row["officer_title"]) or ""
+        ).upper()
+        shares = float((row.shares if hasattr(row, "shares") else row["shares"]) or 0)
+        price = float((row.price if hasattr(row, "price") else row["price"]) or 0)
 
-            dt_str = tr.get("transactionDate","")[:10]
-            date   = datetime.strptime(dt_str, "%Y-%m-%d").date()
-            name   = tr.get("reportingName","")
-            title  = str(tr.get("typeOfOwner","")).upper()
-            shares = float(tr.get("securitiesTransacted",0) or 0)
-            price  = float(tr.get("price",0) or 0)
+        if isinstance(filing_date, datetime):
+            filing_date = filing_date.date()
+        elif isinstance(filing_date, str):
+            filing_date = datetime.strptime(filing_date[:10], "%Y-%m-%d").date()
 
-        else:
-            # HISTORICAL BQ row path uses transaction_side='S' in SQL
-            date   = tr.filing_date if hasattr(tr, "filing_date") else tr["filing_date"]
-            name   = tr.owner_name    if hasattr(tr, "owner_name")   else tr["owner_name"]
-            title  = (tr.officer_title or "").upper()             if hasattr(tr, "officer_title") else str(tr["officer_title"]).upper()
-            shares = float(tr.shares or 0)                        if hasattr(tr, "shares")       else float(tr["shares"] or 0)
-            price  = float(tr.price or 0)                         if hasattr(tr, "price")        else float(tr["price"] or 0)
-
-            # Convert to date if it was a datetime
-            if isinstance(date, datetime):
-                date = date.date()
-
-        # Skip out-of-window trades
-        if date < cutoff.date():
+        if filing_date is None or not (cutoff_date <= filing_date <= anchor_date):
             continue
 
         value = shares * price
         if value < min_value:
             continue
 
-        if not any(r in title for r in roles):
+        if not any(role in officer_title for role in KEY_ROLES):
             continue
 
         total += value
-        sig.append(
+        significant_sales.append(
             InsiderTrade(
-                date=date.isoformat(),
-                name=name,
-                title=title,
-                value_sold=value
+                date=filing_date.isoformat(),
+                name=owner_name,
+                title=officer_title,
+                value_sold=value,
             )
         )
 
     return InsiderTradingReport(
-        ticker=ticker,
-        total_dollars_dumped=round(total,2),
-        significant_sales=sig
+        ticker=normalized_ticker,
+        total_dollars_dumped=round(total, 2),
+        significant_sales=significant_sales,
     )
-
 
 
 # -----------------------------------------------------------------------------
