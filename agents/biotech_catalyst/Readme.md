@@ -8,6 +8,6 @@ short squeeze or dead cat bounce
 
 
 ==== TRACKEr
-19.11 - integ tests
+2.12 - insider traders. need to creat eunit and integ tests
 
 
