@@ -1,6 +1,6 @@
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import requests
@@ -9,8 +9,8 @@ from google.cloud import bigquery
 PROJECT_ID = "datascience-projects"
 DATASET_ID = "finviz_blacklist"
 NEWS_TABLE_REF = f"{PROJECT_ID}.{DATASET_ID}.daily_news_context"
+KEY_ROLES = ("CEO", "CFO", "COO", "PRESIDENT", "DIRECTOR")
 C_SUITE_ROLES = ("CEO", "CFO", "COO", "PRESIDENT")
-
 
 
 def load_sql_query(filename: str = "insider_trades.sql") -> str:
@@ -44,6 +44,35 @@ def _matches_ticker(item: dict[str, Any], target_ticker: str) -> bool:
                 return True
     raw_symbol = str(item.get("symbol") or "").strip().upper()
     return raw_symbol == sym
+
+
+def _extract_row_field(row: Any, field: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(field, default)
+    if hasattr(row, field):
+        return getattr(row, field)
+    try:
+        return row[field]
+    except (KeyError, TypeError, IndexError):
+        return default
+
+
+def _coerce_date(raw_date: Any) -> date | None:
+    if raw_date is None:
+        return None
+    if isinstance(raw_date, datetime):
+        return raw_date.date()
+    if isinstance(raw_date, date):
+        return raw_date
+    if isinstance(raw_date, str):
+        text = raw_date.strip()[:10]
+        if not text:
+            return None
+        try:
+            return datetime.strptime(text, "%Y-%m-%d").date()
+        except ValueError:
+            return None
+    return None
 
 
 def log_news_context_to_bigquery(
@@ -189,115 +218,6 @@ def get_bearish_insider_sales(
     as_of_date: str | None = None,
     bq_client: bigquery.Client | None = None,
 ) -> dict[str, Any]:
-    """Query BigQuery form4_master and return a plain dictionary of qualifying insider sales."""
-    sym = ticker.strip().upper()
-    anchor_str = _normalize_date(as_of_date)
-    anchor_date = datetime.strptime(anchor_str, "%Y-%m-%d").date()
-    cutoff_date = anchor_date - timedelta(days=days_back)
-
-    try:
-        raw_query = load_sql_query()
-        client = bq_client or bigquery.Client(project=PROJECT_ID)
-        job_config = bigquery.QueryJobConfig(
-            query_parameters=[
-                bigquery.ScalarQueryParameter("tk", "STRING", sym),
-                bigquery.ScalarQueryParameter("dt", "DATE", anchor_str),
-                bigquery.ScalarQueryParameter("db", "INT64", days_back),
-            ]
-        )
-        records = list(client.query(raw_query, job_config=job_config).result())
-    except Exception as exc:
-        logging.error("get_bearish_insider_sales error for %s: %s", sym, exc)
-        return {
-            "ticker": sym,
-            "total_dollars_dumped": 0.0,
-            "significant_sales": [],
-            "error_message": str(exc),
-        }
-
-    total = 0.0
-    significant_sales: list[dict[str, Any]] = []
-
-    for row in records:
-        filing_date = row.filing_date if hasattr(row, "filing_date") else row["filing_date"]
-        owner_name = (row.owner_name if hasattr(row, "owner_name") else row["owner_name"]) or ""
-        officer_title = (
-            (row.officer_title if hasattr(row, "officer_title") else row["officer_title"]) or ""
-        ).upper()
-        shares = float((row.shares if hasattr(row, "shares") else row["shares"]) or 0)
-        price = float((row.price if hasattr(row, "price") else row["price"]) or 0)
-
-        if isinstance(filing_date, datetime):
-            filing_date = filing_date.date()
-        elif isinstance(filing_date, str):
-            filing_date = datetime.strptime(filing_date[:10], "%Y-%m-%d").date()
-
-        if filing_date is None or not (cutoff_date <= filing_date <= anchor_date):
-            continue
-
-        value = shares * price
-        if value < min_value:
-            continue
-
-        if not any(role in officer_title for role in KEY_ROLES):
-            continue
-
-        total += value
-        significant_sales.append(
-            {
-                "date": filing_date.isoformat(),
-                "name": str(owner_name),
-                "title": officer_title,
-                "value_sold": round(value, 2),
-            }
-        )
-
-    return {
-        "ticker": sym,
-        "total_dollars_dumped": round(total, 2),
-        "significant_sales": significant_sales,
-        "error_message": None,
-    }
-
-
-def _extract_row_field(row: Any, field: str, default: Any = None) -> Any:
-    if isinstance(row, dict):
-        return row.get(field, default)
-    if hasattr(row, field):
-        return getattr(row, field)
-    try:
-        return row[field]
-    except (KeyError, TypeError, IndexError):
-        return default
-
-
-def _coerce_date(raw_date: Any) -> Any:
-    if raw_date is None:
-        return None
-    if isinstance(raw_date, datetime):
-        return raw_date.date()
-    from datetime import date as date_cls
-
-    if isinstance(raw_date, date_cls):
-        return raw_date
-    if isinstance(raw_date, str):
-        text = raw_date.strip()[:10]
-        if not text:
-            return None
-        try:
-            return datetime.strptime(text, "%Y-%m-%d").date()
-        except ValueError:
-            return None
-    return None
-
-
-def get_bearish_insider_sales(
-    ticker: str,
-    days_back: int = 180,
-    min_value: float = 250_000.0,
-    as_of_date: str | None = None,
-    bq_client: bigquery.Client | None = None,
-) -> dict[str, Any]:
     """Query BigQuery form4_master and return qualifying sales plus timing and cluster metrics."""
     sym = ticker.strip().upper()
     anchor_str = _normalize_date(as_of_date)
@@ -332,7 +252,7 @@ def get_bearish_insider_sales(
     total = 0.0
     c_suite_sales_count = 0
     unique_insiders: set[str] = set()
-    latest_sale_dt = None
+    latest_sale_dt: date | None = None
     significant_sales: list[dict[str, Any]] = []
 
     for row in records:
