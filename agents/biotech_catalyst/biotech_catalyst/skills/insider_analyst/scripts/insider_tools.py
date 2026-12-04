@@ -9,7 +9,8 @@ from google.cloud import bigquery
 PROJECT_ID = "datascience-projects"
 DATASET_ID = "finviz_blacklist"
 NEWS_TABLE_REF = f"{PROJECT_ID}.{DATASET_ID}.daily_news_context"
-KEY_ROLES = ("CEO", "CFO", "COO", "PRESIDENT", "DIRECTOR")
+C_SUITE_ROLES = ("CEO", "CFO", "COO", "PRESIDENT")
+
 
 
 def load_sql_query(filename: str = "insider_trades.sql") -> str:
@@ -259,53 +260,130 @@ def get_bearish_insider_sales(
     }
 
 
-def get_squeeze_metrics(ticker: str, as_of_date: str | None = None) -> dict[str, Any]:
-    """Return short interest and float metrics as a plain dictionary."""
-    sym = ticker.strip().upper()
-    if as_of_date:
-        return {
-            "ticker": sym,
-            "short_percent_of_float": 0.0,
-            "free_float": 999_999_999.0,
-            "is_historical": True,
-        }
+def _extract_row_field(row: Any, field: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(field, default)
+    if hasattr(row, field):
+        return getattr(row, field)
+    try:
+        return row[field]
+    except (KeyError, TypeError, IndexError):
+        return default
 
-    short_pct = 0.0
-    free_float = 999_999_999.0
-    api_key = os.environ.get("FMP_API_KEY", "").strip()
+
+def _coerce_date(raw_date: Any) -> Any:
+    if raw_date is None:
+        return None
+    if isinstance(raw_date, datetime):
+        return raw_date.date()
+    from datetime import date as date_cls
+
+    if isinstance(raw_date, date_cls):
+        return raw_date
+    if isinstance(raw_date, str):
+        text = raw_date.strip()[:10]
+        if not text:
+            return None
+        try:
+            return datetime.strptime(text, "%Y-%m-%d").date()
+        except ValueError:
+            return None
+    return None
+
+
+def get_bearish_insider_sales(
+    ticker: str,
+    days_back: int = 180,
+    min_value: float = 250_000.0,
+    as_of_date: str | None = None,
+    bq_client: bigquery.Client | None = None,
+) -> dict[str, Any]:
+    """Query BigQuery form4_master and return qualifying sales plus timing and cluster metrics."""
+    sym = ticker.strip().upper()
+    anchor_str = _normalize_date(as_of_date)
+    anchor_date = datetime.strptime(anchor_str, "%Y-%m-%d").date()
+    cutoff_date = anchor_date - timedelta(days=days_back)
 
     try:
-        si = (
-            requests.get(
-                f"https://financialmodelingprep.com/api/v4/stock-short-interest"
-                f"?symbol={sym}&apikey={api_key}",
-                timeout=10,
-            ).json()
-            or []
+        raw_query = load_sql_query()
+        client = bq_client or bigquery.Client(project=PROJECT_ID)
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ScalarQueryParameter("tk", "STRING", sym),
+                bigquery.ScalarQueryParameter("dt", "DATE", anchor_str),
+                bigquery.ScalarQueryParameter("db", "INT64", days_back),
+            ]
         )
-        if si and isinstance(si, list):
-            raw_si = si[0].get("shortPercentOfFloat")
-            if raw_si is not None:
-                short_pct = float(raw_si)
-
-        ff = (
-            requests.get(
-                f"https://financialmodelingprep.com/api/v4/shares_float"
-                f"?symbol={sym}&apikey={api_key}",
-                timeout=10,
-            ).json()
-            or []
-        )
-        if ff and isinstance(ff, list):
-            raw_ff = ff[0].get("freeFloat")
-            if raw_ff is not None:
-                free_float = float(raw_ff)
+        records = list(client.query(raw_query, job_config=job_config).result())
     except Exception as exc:
-        logging.warning("get_squeeze_metrics error for %s: %s", sym, exc)
+        logging.error("get_bearish_insider_sales error for %s: %s", sym, exc)
+        return {
+            "ticker": sym,
+            "total_dollars_dumped": 0.0,
+            "sale_count": 0,
+            "unique_insiders_selling": 0,
+            "c_suite_sales_count": 0,
+            "latest_sale_date": None,
+            "days_since_last_sale": None,
+            "significant_sales": [],
+            "error_message": str(exc),
+        }
+
+    total = 0.0
+    c_suite_sales_count = 0
+    unique_insiders: set[str] = set()
+    latest_sale_dt = None
+    significant_sales: list[dict[str, Any]] = []
+
+    for row in records:
+        filing_date = _coerce_date(_extract_row_field(row, "filing_date"))
+        if filing_date is None or not (cutoff_date <= filing_date <= anchor_date):
+            continue
+
+        raw_name = _extract_row_field(row, "owner_name", "")
+        owner_name = " ".join(str(raw_name or "").split())
+
+        raw_title = _extract_row_field(row, "officer_title", "")
+        officer_title = " ".join(str(raw_title or "").upper().split())
+
+        shares = float(_extract_row_field(row, "shares", 0.0) or 0.0)
+        price = float(_extract_row_field(row, "price", 0.0) or 0.0)
+        value = shares * price
+        if value < min_value:
+            continue
+
+        if not any(role in officer_title for role in KEY_ROLES):
+            continue
+
+        total += value
+        if owner_name:
+            unique_insiders.add(owner_name.upper())
+        if any(role in officer_title for role in C_SUITE_ROLES):
+            c_suite_sales_count += 1
+        if latest_sale_dt is None or filing_date > latest_sale_dt:
+            latest_sale_dt = filing_date
+
+        significant_sales.append(
+            {
+                "date": filing_date.isoformat(),
+                "name": owner_name,
+                "title": officer_title,
+                "value_sold": round(value, 2),
+            }
+        )
+
+    days_since_last_sale = (
+        (anchor_date - latest_sale_dt).days if latest_sale_dt is not None else None
+    )
 
     return {
         "ticker": sym,
-        "short_percent_of_float": short_pct,
-        "free_float": free_float,
-        "is_historical": False,
+        "total_dollars_dumped": round(total, 2),
+        "sale_count": len(significant_sales),
+        "unique_insiders_selling": len(unique_insiders),
+        "c_suite_sales_count": c_suite_sales_count,
+        "latest_sale_date": latest_sale_dt.isoformat() if latest_sale_dt is not None else None,
+        "days_since_last_sale": days_since_last_sale,
+        "significant_sales": significant_sales,
+        "error_message": None,
     }
