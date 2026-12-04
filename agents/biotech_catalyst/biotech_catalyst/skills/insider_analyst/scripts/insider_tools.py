@@ -29,6 +29,22 @@ def _normalize_date(as_of_date: str | None) -> str:
     return date_part
 
 
+def _matches_ticker(item: dict[str, Any], target_ticker: str) -> bool:
+    """Match target_ticker against FMP 'tickers' (e.g. 'NYSE:CGAU') or 'symbol'."""
+    sym = target_ticker.strip().upper()
+    raw_tickers = item.get("tickers")
+    if raw_tickers:
+        for part in str(raw_tickers).split(","):
+            cleaned = part.strip().upper()
+            if not cleaned:
+                continue
+            bare = cleaned.split(":", 1)[-1].strip()
+            if cleaned == sym or bare == sym:
+                return True
+    raw_symbol = str(item.get("symbol") or "").strip().upper()
+    return raw_symbol == sym
+
+
 def log_news_context_to_bigquery(
     ticker: str,
     evaluation_date: str,
@@ -74,15 +90,20 @@ def log_news_context_to_bigquery(
         return {"ticker": sym, "inserted_count": 0, "errors": [str(exc)]}
 
 
-def get_fmp_news(ticker: str, as_of_date: str = "") -> dict[str, Any]:
-    """Fetch news headlines from FMP and return a plain dictionary payload."""
+def get_fmp_news(
+    ticker: str,
+    as_of_date: str = "",
+    days_back: int = 7,
+    bq_client: bigquery.Client | None = None,
+) -> dict[str, Any]:
+    """Fetch news headlines from FMP, log them to BigQuery, and return a plain dict."""
     sym = ticker.strip().upper()
-    api_key = os.environ.get("FMP_API_KEY", "")
+    api_key = os.environ.get("FMP_API_KEY", "").strip()
 
     if as_of_date:
         try:
-            end_dt = datetime.strptime(as_of_date[:10], "%Y-%m-%d")
-            from_str = (end_dt - timedelta(days=7)).strftime("%Y-%m-%d")
+            end_dt = datetime.strptime(_normalize_date(as_of_date), "%Y-%m-%d")
+            from_str = (end_dt - timedelta(days=days_back)).strftime("%Y-%m-%d")
             to_str = end_dt.strftime("%Y-%m-%d")
             url = (
                 f"https://financialmodelingprep.com/stable/news/stock"
@@ -90,9 +111,10 @@ def get_fmp_news(ticker: str, as_of_date: str = "") -> dict[str, Any]:
                 f"&page=0&limit=50&apikey={api_key}"
             )
         except Exception:
+            safe_date = as_of_date.strip()[:10]
             url = (
                 f"https://financialmodelingprep.com/stable/news/stock"
-                f"?symbols={sym}&from={as_of_date}&to={as_of_date}"
+                f"?symbols={sym}&from={safe_date}&to={safe_date}"
                 f"&page=0&limit=50&apikey={api_key}"
             )
     else:
@@ -120,12 +142,13 @@ def get_fmp_news(ticker: str, as_of_date: str = "") -> dict[str, Any]:
 
         articles: list[dict[str, str]] = []
         for item in data:
-            if isinstance(item, dict) and (item.get("symbol") or "").upper() == sym:
+            if isinstance(item, dict) and _matches_ticker(item, sym):
                 title = str(item.get("title") or "").strip()
                 if title:
+                    pub_date = str(item.get("date") or item.get("publishedDate") or "").strip()
                     articles.append(
                         {
-                            "date": str(item.get("publishedDate") or ""),
+                            "date": pub_date,
                             "title": title,
                         }
                     )
@@ -140,8 +163,9 @@ def get_fmp_news(ticker: str, as_of_date: str = "") -> dict[str, Any]:
 
         log_news_context_to_bigquery(
             ticker=sym,
-            evaluation_date=as_of_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            evaluation_date=as_of_date[:10] if as_of_date else datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             news_items=trimmed,
+            bq_client=bq_client,
         )
         return {
             "ticker": sym,
@@ -248,7 +272,7 @@ def get_squeeze_metrics(ticker: str, as_of_date: str | None = None) -> dict[str,
 
     short_pct = 0.0
     free_float = 999_999_999.0
-    api_key = os.environ.get("FMP_API_KEY", "")
+    api_key = os.environ.get("FMP_API_KEY", "").strip()
 
     try:
         si = (
