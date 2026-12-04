@@ -6,7 +6,7 @@ from datetime import datetime
 
 # Dynamically load the tools module safely by file path (bypasses hyphenated folder limitation)
 current_dir = Path(__file__).resolve().parent
-tool_path = current_dir.parent.parent / "biotech_catalyst" / "skills" / "bq-scout" / "tools.py"
+tool_path = current_dir.parent.parent / "biotech_catalyst" / "skills" / "bq_scout" / "tools.py"
 
 spec = importlib.util.spec_from_file_location("bq_scout_tools_module", tool_path)
 bq_scout_tools_module = importlib.util.module_from_spec(spec)

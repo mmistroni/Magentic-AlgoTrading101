@@ -13,7 +13,7 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 tool_path = os.path.normpath(
     os.path.join(
         current_dir, 
-        "../../biotech_catalyst/skills/bq-scout/scripts/bq_scout_tools.py"
+        "../../biotech_catalyst/skills/bq_scout/scripts/bq_scout_tools.py"
     )
 )
 spec_tool = importlib.util.spec_from_file_location("bq_scout_tools", tool_path)
@@ -25,7 +25,7 @@ fetch_clinical_signals = bq_scout_tools.fetch_clinical_signals
 agent_path = os.path.normpath(
     os.path.join(
         current_dir, 
-        "../../biotech_catalyst/skills/bq-scout/agent.py"
+        "../../biotech_catalyst/skills/bq_scout/agent.py"
     )
 )
 spec_agent = importlib.util.spec_from_file_location("bq_scout_agent_module", agent_path)
@@ -125,7 +125,7 @@ def test_bq_scout_tool_context_injection():
     tools_path = os.path.normpath(
         os.path.join(
             current_dir, 
-            "../../biotech_catalyst/skills/bq-scout/tools.py"
+            "../../biotech_catalyst/skills/bq_scout/tools.py"
         )
     )
     spec_tools = importlib.util.spec_from_file_location("bq_scout_tools_module", tools_path)

@@ -1,5 +1,5 @@
 ---
-name: bq-scout
+name: bq_scout
 description: Queries BigQuery for terminated or suspended clinical trial signals over a 3-day lookback window or around an optional reference date.
 ---
 

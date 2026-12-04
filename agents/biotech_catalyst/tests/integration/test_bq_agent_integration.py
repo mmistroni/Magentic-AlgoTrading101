@@ -6,7 +6,7 @@ import pytest
 
 def _load_tools_module():
     project_root = Path(__file__).resolve().parents[2]
-    tools_path = project_root / "biotech_catalyst" / "skills" / "bq-scout" / "tools.py"
+    tools_path = project_root / "biotech_catalyst" / "skills" / "bq_scout" / "tools.py"
     spec = importlib.util.spec_from_file_location("bq_scout_tools_integration", tools_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
