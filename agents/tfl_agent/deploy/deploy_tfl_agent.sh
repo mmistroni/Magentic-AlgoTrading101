@@ -21,12 +21,13 @@ echo "✅ Authentication successful. Proceeding with deployment..."
 # 2. Define Variables
 # NOTE: Values are read from your shell environment if set, with defaults below.
 
-GOOGLE_CLOUD_PROJECT="${GOOGLE_CLOUD_PROJECT:-your-default-gcp-project-id}"
-GOOGLE_CLOUD_LOCATION="${GOOGLE_CLOUD_LOCATION:-us-central1}"
+GOOGLE_CLOUD_PROJECT="${GOOGLE_CLOUD_PROJECT:-datascience-projects}"
+CLOUD_RUN_REGION="us-central1"
+GOOGLE_CLOUD_LOCATION="${GOOGLE_CLOUD_LOCATION:-global}"
 
 SERVICE_NAME="tfl-agent-service"
 
-GOOGLE_GENAI_USE_VERTEXAI="${GOOGLE_GENAI_USE_VERTEXAI:-your-vertex-setting}"
+GOOGLE_GENAI_USE_VERTEXAI="${GOOGLE_GENAI_USE_VERTEXAI:-True}"
 GMAIL_SENDER_EMAIL="${GMAIL_SENDER_EMAIL:-mmistroni@gmail.com}"
 GMAIL_SMTP_HOST="${GMAIL_SMTP_HOST:-smtp.gmail.com}"
 GMAIL_SMTP_PORT="${GMAIL_SMTP_PORT:-587}"
@@ -45,9 +46,10 @@ fi
 # 3. Check and Print Variables for Confirmation
 echo ""
 echo "--- Deployment Configuration ---"
-echo "Project:  $GOOGLE_CLOUD_PROJECT"
-echo "Region:   $GOOGLE_CLOUD_LOCATION"
-echo "Service:  $SERVICE_NAME"
+echo "Project:           $GOOGLE_CLOUD_PROJECT"
+echo "Cloud Run Region:  $CLOUD_RUN_REGION"
+echo "Vertex Location:   $GOOGLE_CLOUD_LOCATION"
+echo "Service:           $SERVICE_NAME"
 echo "--- Environment Variables to be set on Cloud Run service ---"
 echo "  GOOGLE_CLOUD_PROJECT:       $GOOGLE_CLOUD_PROJECT"
 echo "  GOOGLE_CLOUD_LOCATION:      $GOOGLE_CLOUD_LOCATION"
@@ -66,7 +68,7 @@ ENV_VARS_STRING="GOOGLE_CLOUD_PROJECT=$GOOGLE_CLOUD_PROJECT,GOOGLE_CLOUD_LOCATIO
 echo "Executing gcloud run deploy..."
 gcloud run deploy "$SERVICE_NAME" \
   --source . \
-  --region "$GOOGLE_CLOUD_LOCATION" \
+  --region "$CLOUD_RUN_REGION" \
   --project "$GOOGLE_CLOUD_PROJECT" \
   --allow-unauthenticated \
   --set-env-vars="$ENV_VARS_STRING" \
