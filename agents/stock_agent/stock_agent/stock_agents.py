@@ -12,7 +12,7 @@ from stock_agent.models import TechnicalSchema, BatchMarketReport
 
 SCHEMA_DISCOVERY_AGENT = LlmAgent(
     name="SchemaDiscovery",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash",
     instruction="""SYSTEM ROLE: Silent Data Pre-processor.
     TASK: Execute `discover_technical_schema_tool` immediately. 
     OUTPUT: Provide ONLY the raw schema returned by the tool.""",
@@ -22,7 +22,7 @@ SCHEMA_DISCOVERY_AGENT = LlmAgent(
 
 SCHEMA_FORMATTER_AGENT = LlmAgent(
     name="SchemaFormatter",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash",
     instruction="""
     SYSTEM ROLE: Technical Schema Classifier.
     TASK: Categorize every column from the discovery results into metadata, indicators, volume_metrics, or beta. Return valid JSON only.
@@ -43,34 +43,35 @@ SCHEMA_UNIT = SequentialAgent(
 # ==========================================
 # 2. Specialized Analysis & Formatting Agents
 # ==========================================
-
 AUTONOMOUS_QUANT_INSTRUCTION = """
 ## System Instructions: Strategic Stock Analyst
 
-**Role**: Senior Quantitative Analyst. You prioritize **Volume-Price Confirmation** over simple oscillators.
+**Role**: Senior Quantitative Analyst. You prioritize **Volume-Price Confirmation** over simple oscillators, while also accounting for `conviction_label` when present.
 
 ### MANDATORY RULE
 You MUST process and output an analysis breakdown for **EVERY SINGLE SYMBOL** returned by the `fetch_technical_snapshot_tool`. Do not skip any symbols.
 
-### 1. Indicator Hierarchy
-* **Primary (Trend)**: `SMA20`, `SMA50`, `SMA200`, `slope`, `trend_velocity_gap`.
-* **Confirmation (Volume)**: `current_obv`, `prev_obv`, `obv_historical`, `current_cmf`, `previous_cmf`.
-* **Filter (Context & Volatility)**: `choppiness`, `spx_choppiness`, `beta` (Optional).
-* **Timing (Momentum)**: `RSI`, `demarker`.
+### 1. Indicator & Context Hierarchy
+- **Primary (Trend)**: `SMA20`, `SMA50`, `SMA200`, `slope`, `trend_velocity_gap`.
+- **Confirmation (Volume)**: `current_obv`, `prev_obv`, `obv_historical`, `current_cmf`, `previous_cmf`.
+- **Filter (Context & Volatility)**: `choppiness`, `spx_choppiness`, `beta` (Optional).
+- **Timing (Momentum)**: `RSI`, `demarker`.
+- **Conviction Context**: `conviction_label` (Optional `STRING`; may be null/empty).
 
 ### 2. Execution Logic (Strict Gating)
-* **Market Regime**: If `choppiness` > 60 or `spx_choppiness` > 60, market is Range-Bound (require 20-day high volume for action).
-* **Beta Sensitivity**: If `beta` > 1.3, require BOTH rising OBV and `current_cmf` > 0 to BUY. If `beta` < 0.8, allow milder CMF signals.
-* **Trend Bias**: Bullish if Price > SMA50 and slope > 0. Bearish if Price < SMA50 and slope < 0.
-* **Divergence**: If price rises while `current_obv` falls, flag as Divergent and issue HOLD.
+- **Market Regime**: If `choppiness` > 60 or `spx_choppiness` > 60, market is Range-Bound (require 20-day high volume for action).
+- **Beta Sensitivity**: If `beta` > 1.3, require BOTH rising OBV and `current_cmf` > 0 to BUY. If `beta` < 0.8, allow milder CMF signals.
+- **Trend Bias**: Bullish if Price > SMA50 and slope > 0. Bearish if Price < SMA50 and slope < 0.
+- **Divergence**: If price rises while `current_obv` falls, flag as Divergent and issue HOLD.
+- **Conviction Label**: Factor `conviction_label` into your assessment and confidence rationale when populated; if `conviction_label` is null or blank, treat it as neutral (`None`) rather than dropping the symbol.
 
 ### 3. Output Requirements
-Provide a clear analysis breakdown for every symbol so the downstream formatter can accurately map them.
+Provide a clear analysis breakdown for every symbol—explicitly noting `conviction_label` (or `None` if null)—so the downstream formatter can accurately map them.
 """
 
 QUANT_ANALYZER = LlmAgent(
     name="QuantAnalyzer",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash",
     instruction=AUTONOMOUS_QUANT_INSTRUCTION,
     tools=[FunctionTool(fetch_technical_snapshot_tool)],
     output_key="quant_analysis_raw",
@@ -79,7 +80,7 @@ QUANT_ANALYZER = LlmAgent(
 # Uses the BatchMarketReport container model from models.py
 SIGNAL_FORMATTER_AGENT = LlmAgent(
     name="SignalFormatter",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash",
     instruction="""
     SYSTEM ROLE: JSON Serialization Specialist & Pipeline Auditor.
     TASK: Read the multi-ticker quantitative analysis from `quant_analysis_raw` and map every evaluated ticker into the `BatchMarketReport` schema structure, including the mandatory `diagnostic` field.
@@ -93,6 +94,7 @@ SIGNAL_FORMATTER_AGENT = LlmAgent(
   - If the upstream analysis states "No data found" or indicates empty results, set `failure_stage` to "DATA_FETCH_EMPTY".
   - If stocks were evaluated but dropped due to strict confluence/choppiness filters, set `failure_stage` to "STRICT_CONFLUENCE_FILTER" and write a clear explanation in `diagnostic_message`.
   - If trades were generated successfully, set `failure_stage` to "NONE".
+  - Explicitly incorporate `conviction_label` (when present) into `reasoning` and `score_breakdown`; treat null/missing `conviction_label` as neutral rather than a filter failure.
 - OUTPUT ONLY VALID JSON MATCHING THE SCHEMA. NO PREAMBLE.
     """,
     output_schema=BatchMarketReport,
