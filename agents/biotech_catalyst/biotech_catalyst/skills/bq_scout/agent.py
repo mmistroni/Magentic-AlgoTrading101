@@ -28,7 +28,7 @@ def parse_skill_instructions(skill_dir: Path) -> str:
 
 bq_scout = LlmAgent(
     name="BQScout",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash",
     instruction=parse_skill_instructions(SKILL_DIR),
     tools=[fetch_clinical_signals_tool],
     output_key="clinical_signals",
