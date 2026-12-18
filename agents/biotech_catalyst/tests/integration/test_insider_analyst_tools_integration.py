@@ -134,9 +134,15 @@ def test_live_bigquery_staging_contract_and_point_in_time_cutoff(monkeypatch):
     assert ctx.state["staged_insiders"] == staged["staged_insiders"]
 
     dossier = json.loads(json.dumps(ctx.state["staged_insiders"]))[0]
+    print(f"Staged dossier for {ticker} as of {as_of_date}: {dossier}")
     assert dossier["ticker"] == ticker
     assert dossier["as_of_date"] == as_of_date
-    assert dossier["insider"]["error_message"] is None
-    assert dossier["insider"]["sale_count"] >= 1
-    if dossier["insider"]["latest_sale_date"] is not None:
-        assert dossier["insider"]["latest_sale_date"] <= as_of_date
+
+    insider = dossier["insider"]
+    assert insider["error_message"] is None
+    assert insider["total_dollars_dumped"] >= 50_000.0
+    assert len(insider["significant_sales"]) >= 1
+
+    sale_dates = [sale["date"] for sale in insider["significant_sales"] if sale.get("date")]
+    if sale_dates:
+        assert max(sale_dates) <= as_of_date
