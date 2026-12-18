@@ -4,13 +4,10 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-import google.auth
 import pytest
-from google.cloud import bigquery
 
 pytestmark = pytest.mark.integration
 
-# Verified SELL fixtures from job_M7SoAEWSKPxgoOEuWyzNHQMQYGsL.csv
 SELL_FIXTURES = [
     ("ADMA", "2026-12-15", 84),
     ("SE", "2026-12-16", 978),
@@ -20,7 +17,6 @@ SELL_FIXTURES = [
 
 
 def _load_module(module_name: str, relative_path: str):
-    """Load an insider_analyst module via importlib to match repo conventions."""
     here = Path(__file__).resolve().parent
     repo_root = (here / "../..").resolve()
     candidates = [
@@ -44,48 +40,27 @@ insider_tools = _load_module("insider_analyst_tools_int", "tools.py")
 
 
 class _SessionStateContext:
-    """Minimal ToolContext stand-in carrying a mutable session state dict."""
-
     def __init__(self, state=None):
         self.state = dict(state or {})
 
 
 @pytest.fixture(scope="module", autouse=True)
-def require_google_application_credentials():
-    """Fail every test in this module if GOOGLE_APPLICATION_CREDENTIALS is unset or invalid."""
-    cred_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
-    if not cred_path:
-        pytest.fail(
-            "GOOGLE_APPLICATION_CREDENTIALS is not set. "
-            "Export the path to your GCP service account JSON before running integration tests."
-        )
+def require_gcp_credentials():
+    env_cred = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    local_key = Path("gcp_key.json")
 
-    cred_file = Path(cred_path)
-    if not cred_file.is_file():
-        pytest.fail(
-            f"GOOGLE_APPLICATION_CREDENTIALS does not point to an existing file: {cred_path}"
-        )
+    if env_cred:
+        if not Path(env_cred).is_file():
+            pytest.fail(f"GOOGLE_APPLICATION_CREDENTIALS missing on disk: {env_cred}")
+        return
 
+    if local_key.is_file():
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = str(local_key.resolve())
+        return
 
-@pytest.fixture(scope="module")
-def bq_client(require_google_application_credentials) -> bigquery.Client:
-    """Build a read-only BigQuery client explicitly from GOOGLE_APPLICATION_CREDENTIALS."""
-    cred_path = os.environ["GOOGLE_APPLICATION_CREDENTIALS"].strip()
-    try:
-        credentials, project = google.auth.load_credentials_from_file(
-            cred_path,
-            scopes=["https://www.googleapis.com/auth/bigquery.readonly"],
-        )
-    except Exception as exc:
-        pytest.fail(
-            f"Failed to load credentials from GOOGLE_APPLICATION_CREDENTIALS ({cred_path}): {exc}"
-        )
-
-    target_project = getattr(insider_scripts, "PROJECT_ID", None) or project
-    if not target_project:
-        pytest.fail("Could not determine GCP project ID for BigQuery client.")
-
-    return bigquery.Client(project=target_project, credentials=credentials)
+    pytest.fail(
+        "Missing GCP credentials: set GOOGLE_APPLICATION_CREDENTIALS or provide gcp_key.json."
+    )
 
 
 def test_insider_trades_sql_asset_contract():
@@ -98,13 +73,12 @@ def test_insider_trades_sql_asset_contract():
 
 
 @pytest.mark.parametrize("ticker,as_of_date,min_expected_rows", SELL_FIXTURES)
-def test_live_bigquery_form4_sell_rows_found(bq_client, ticker, as_of_date, min_expected_rows):
+def test_live_bigquery_form4_sell_rows_found(ticker, as_of_date, min_expected_rows):
     sales = insider_scripts.get_bearish_insider_sales(
         ticker=ticker,
         days_back=900,
         min_value=0.0,
         as_of_date=as_of_date,
-        bq_client=bq_client,
     )
 
     assert sales["ticker"] == ticker
@@ -120,14 +94,12 @@ def test_live_bigquery_form4_sell_rows_found(bq_client, ticker, as_of_date, min_
     assert sales["sale_count"] <= min_expected_rows * 2
 
 
-def test_live_bigquery_staging_contract_and_point_in_time_cutoff(bq_client, monkeypatch):
+def test_live_bigquery_staging_contract_and_point_in_time_cutoff(monkeypatch):
     ticker = os.environ.get("TEST_INSIDER_TICKER", "ADMA").strip().upper()
     as_of_date = os.environ.get("TEST_AS_OF_DATE", "2026-12-15")
 
     live_scripts_proxy = SimpleNamespace(
-        get_bearish_insider_sales=lambda **kwargs: insider_scripts.get_bearish_insider_sales(
-            bq_client=bq_client, **kwargs
-        ),
+        get_bearish_insider_sales=insider_scripts.get_bearish_insider_sales,
         get_fmp_news=insider_scripts.get_fmp_news,
         get_squeeze_metrics=getattr(insider_scripts, "get_squeeze_metrics", None),
     )
@@ -153,14 +125,10 @@ def test_live_bigquery_staging_contract_and_point_in_time_cutoff(bq_client, monk
     assert staged["count"] == 1
     assert ctx.state["staged_insiders"] == staged["staged_insiders"]
 
-    serialized = json.dumps(ctx.state["staged_insiders"])
-    round_tripped = json.loads(serialized)
-    dossier = round_tripped[0]
-
+    dossier = json.loads(json.dumps(ctx.state["staged_insiders"]))[0]
     assert dossier["ticker"] == ticker
     assert dossier["as_of_date"] == as_of_date
     assert dossier["insider"]["error_message"] is None
     assert dossier["insider"]["sale_count"] >= 1
-    latest_date = dossier["insider"]["latest_sale_date"]
-    if latest_date is not None:
-        assert latest_date <= as_of_date
+    if dossier["insider"]["latest_sale_date"] is not None:
+        assert dossier["insider"]["latest_sale_date"] <= as_of_date
