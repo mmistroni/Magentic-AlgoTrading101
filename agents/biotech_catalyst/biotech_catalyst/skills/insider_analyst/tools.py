@@ -5,6 +5,10 @@ from typing import Any
 from google.adk.tools import FunctionTool, ToolContext
 
 from biotech_catalyst.schemas import InsiderAnalystDossier
+import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 # 1. Dynamically load scripts/insider_tools.py using an absolute path
 _current_dir = Path(__file__).resolve().parent

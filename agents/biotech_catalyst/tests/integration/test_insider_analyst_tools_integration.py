@@ -9,10 +9,10 @@ import pytest
 pytestmark = pytest.mark.integration
 
 SELL_FIXTURES = [
-    ("ADMA", "2026-12-15", 84),
-    ("SE", "2026-12-16", 978),
-    ("DUOL", "2026-12-14", 761),
-    ("ZM", "2026-12-14", 242),
+    ("ADMA", "2026-12-15", 84, True),
+    ("SE", "2026-12-16", 978, False),
+    ("DUOL", "2026-12-14", 761, True),
+    ("ZM", "2026-12-14", 242, False),
 ]
 
 
@@ -72,8 +72,13 @@ def test_insider_trades_sql_asset_contract():
     assert "@tk" in sql or "TK" in upper_sql
 
 
-@pytest.mark.parametrize("ticker,as_of_date,min_expected_rows", SELL_FIXTURES)
-def test_live_bigquery_form4_sell_rows_found(ticker, as_of_date, min_expected_rows):
+@pytest.mark.parametrize(
+    "ticker,as_of_date,min_expected_rows,has_named_owners",
+    SELL_FIXTURES,
+)
+def test_live_bigquery_form4_sell_rows_found(
+    ticker, as_of_date, min_expected_rows, has_named_owners
+):
     sales = insider_scripts.get_bearish_insider_sales(
         ticker=ticker,
         days_back=900,
@@ -84,7 +89,10 @@ def test_live_bigquery_form4_sell_rows_found(ticker, as_of_date, min_expected_ro
     assert sales["ticker"] == ticker
     assert sales["error_message"] is None
     assert sales["sale_count"] > 0
-    assert sales["unique_insiders_selling"] >= 1
+    if has_named_owners:
+        assert sales["unique_insiders_selling"] >= 1
+    else:
+        assert sales["unique_insiders_selling"] == 0
     assert isinstance(sales["c_suite_sales_count"], int)
     assert isinstance(sales["total_dollars_dumped"], float)
     assert sales["latest_sale_date"] is not None

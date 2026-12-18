@@ -11,6 +11,10 @@ DATASET_ID = "finviz_blacklist"
 NEWS_TABLE_REF = f"{PROJECT_ID}.{DATASET_ID}.daily_news_context"
 KEY_ROLES = ("CEO", "CFO", "COO", "PRESIDENT", "DIRECTOR")
 C_SUITE_ROLES = ("CEO", "CFO", "COO", "PRESIDENT")
+MISSING_TITLE_TOKENS = {"", "N/A", "NA", "NONE", "NULL", "UNKNOWN"}
+PLACEHOLDER_OWNER_TOKENS = {"", "UNKNOWN", "UNKNOWN_OWNER", "N/A", "NA", "NONE", "NULL"}
+
+logger = logging.getLogger(__name__)
 
 
 def load_sql_query(filename: str = "insider_trades.sql") -> str:
@@ -28,6 +32,14 @@ def _normalize_date(as_of_date: str | None) -> str:
     date_part = as_of_date.strip()[:10]
     datetime.strptime(date_part, "%Y-%m-%d")
     return date_part
+
+
+def _normalize_title(raw_title: Any) -> str | None:
+    """Normalize officer_title; return None for missing/sentinel values like 'N/A'."""
+    cleaned = " ".join(str(raw_title or "").upper().split())
+    if cleaned in MISSING_TITLE_TOKENS:
+        return None
+    return cleaned
 
 
 def _matches_ticker(item: dict[str, Any], target_ticker: str) -> bool:
@@ -116,7 +128,7 @@ def log_news_context_to_bigquery(
             "errors": list(errors or []),
         }
     except Exception as exc:
-        logging.error("log_news_context_to_bigquery error for %s: %s", sym, exc)
+        logger.error("log_news_context_to_bigquery error for %s: %s", sym, exc)
         return {"ticker": sym, "inserted_count": 0, "errors": [str(exc)]}
 
 
@@ -203,7 +215,7 @@ def get_fmp_news(
             "error_message": None,
         }
     except Exception as exc:
-        logging.error("get_fmp_news error for %s: %s", sym, exc)
+        logger.error("get_fmp_news error for %s: %s", sym, exc)
         return {
             "ticker": sym,
             "articles": [],
@@ -217,6 +229,7 @@ def get_bearish_insider_sales(
     min_value: float = 250_000.0,
     as_of_date: str | None = None,
     bq_client: bigquery.Client | None = None,
+    require_key_roles: bool = False,
 ) -> dict[str, Any]:
     """Query BigQuery form4_master and return qualifying sales plus timing and cluster metrics."""
     sym = ticker.strip().upper()
@@ -236,7 +249,7 @@ def get_bearish_insider_sales(
         )
         records = list(client.query(raw_query, job_config=job_config).result())
     except Exception as exc:
-        logging.error("get_bearish_insider_sales error for %s: %s", sym, exc)
+        logger.error("get_bearish_insider_sales error for %s: %s", sym, exc)
         return {
             "ticker": sym,
             "total_dollars_dumped": 0.0,
@@ -258,27 +271,32 @@ def get_bearish_insider_sales(
     for row in records:
         filing_date = _coerce_date(_extract_row_field(row, "filing_date"))
         if filing_date is None or not (cutoff_date <= filing_date <= anchor_date):
+            logger.debug("Skipping %s row due to filing_date=%s", sym, filing_date)
             continue
 
         raw_name = _extract_row_field(row, "owner_name", "")
         owner_name = " ".join(str(raw_name or "").split())
 
-        raw_title = _extract_row_field(row, "officer_title", "")
-        officer_title = " ".join(str(raw_title or "").upper().split())
+        officer_title = _normalize_title(_extract_row_field(row, "officer_title", ""))
 
         shares = float(_extract_row_field(row, "shares", 0.0) or 0.0)
         price = float(_extract_row_field(row, "price", 0.0) or 0.0)
         value = shares * price
         if value < min_value:
+            logger.debug("Skipping %s row due to value=%.2f < min_value=%.2f", sym, value, min_value)
             continue
 
-        if not any(role in officer_title for role in KEY_ROLES):
+        if require_key_roles and (
+            officer_title is None or not any(role in officer_title for role in KEY_ROLES)
+        ):
+            logger.debug("Skipping %s row due to officer_title=%s", sym, officer_title)
             continue
 
         total += value
-        if owner_name:
-            unique_insiders.add(owner_name.upper())
-        if any(role in officer_title for role in C_SUITE_ROLES):
+        normalized_owner = owner_name.upper()
+        if normalized_owner and normalized_owner not in PLACEHOLDER_OWNER_TOKENS:
+            unique_insiders.add(normalized_owner)
+        if officer_title and any(role in officer_title for role in C_SUITE_ROLES):
             c_suite_sales_count += 1
         if latest_sale_dt is None or filing_date > latest_sale_dt:
             latest_sale_dt = filing_date
@@ -287,7 +305,7 @@ def get_bearish_insider_sales(
             {
                 "date": filing_date.isoformat(),
                 "name": owner_name,
-                "title": officer_title,
+                "title": officer_title or "N/A",
                 "value_sold": round(value, 2),
             }
         )
