@@ -1,29 +1,36 @@
-from agent_crawler.prompts import ROOT_AGENT_INSTRUCTION, RESEARCHER_INSTRUCTION
+import os
+
 from google.adk.agents import Agent
-from google.adk.tools import google_search, FunctionTool
-from google.adk.tools.agent_tool import AgentTool # The "wrapper" for specialists
-from agent_crawler.tools.scraper_tools import track_and_log_price# Custom function for price history logic
+from google.adk.tools import FunctionTool, google_search
+from google.adk.tools.agent_tool import AgentTool
 
-
-# 1. THE SPECIALIST (Built-in Tool goes here)
-# This agent has only ONE job: Search.
-search_specialist = Agent(
-    name="search_expert",
-    model="gemini-2.0-flash",
-    description="A specialist that finds current retail prices using Google Search.",
-    instruction=RESEARCHER_INSTRUCTION,
-    tools=[google_search] # The 1 allowed built-in tool
+from agent_crawler.prompts import RESEARCHER_INSTRUCTION, ROOT_AGENT_INSTRUCTION
+from agent_crawler.tools.scraper_tools import (
+    scrape_filtered_racers_catalog,
+    track_and_log_price,
 )
 
+DEFAULT_MODEL = "gemini-3.5-flash"
+SEARCH_MODEL = os.getenv("ADK_SEARCH_MODEL", DEFAULT_MODEL)
+ROOT_MODEL = os.getenv("ADK_ROOT_MODEL", DEFAULT_MODEL)
 
-# 3. THE ROOT AGENT (The Orchestrator)
-# This agent coordinates the specialist and the custom functions.
+# 1. THE SPECIALIST (Built-in Google Search grounding only)
+search_specialist = Agent(
+    name="search_expert",
+    model=SEARCH_MODEL,
+    description="A specialist that finds current retail prices using Google Search.",
+    instruction=RESEARCHER_INSTRUCTION,
+    tools=[google_search],
+)
+
+# 2. THE ROOT AGENT (Orchestrator + GCS/BigQuery logging + catalog scraper)
 root_agent = Agent(
     name="price_monitoring_agent",
-    model="gemini-2.0-flash",
+    model=ROOT_MODEL,
     instruction=ROOT_AGENT_INSTRUCTION,
     tools=[
-        AgentTool(search_specialist), # We wrap the specialist so it looks like a tool
-        FunctionTool(track_and_log_price) # Custom logic
-    ]
+        AgentTool(search_specialist),
+        FunctionTool(track_and_log_price),
+        FunctionTool(scrape_filtered_racers_catalog),
+    ],
 )
