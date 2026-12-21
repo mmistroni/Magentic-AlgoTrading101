@@ -1,156 +1,172 @@
-import os
-import uvicorn
-import httpx
-import asyncio
-from fastapi import FastAPI, BackgroundTasks, HTTPException
-from pydantic import BaseModel
-from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
-from google.genai import types
-import logging
-import sys
+import hashlib
 import json
 import logging
-from fastapi import Request, BackgroundTasks, HTTPException
-from pydantic import ValidationError
+import os
+import smtplib
+import sys
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from typing import Optional
 
-
-# 1. Import your actual agent object
-# Ensure the folder is named 'agent_crawler' and has an '__init__.py'
-from agent_crawler.agent import root_agent
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.cloud import storage
+from google.genai import types
+from pydantic import BaseModel, ValidationError
+import uvicorn
+
+from agent_crawler.agent import root_agent
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(levelname)s: %(message)s",
-    stream=sys.stdout 
+    stream=sys.stdout,
 )
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
-app_name = "crawler_agent" # Ensure this matches your Runner's app_name
-# 2. Setup the ADK Runner manually
-# This is the "Engine" that will run your agent code
+APP_NAME = "crawler_agent"
+
 session_service = InMemorySessionService()
 runner = Runner(
-    app_name=app_name, # <--- THIS WAS MISSING
-    agent=root_agent, 
-    session_service=session_service
+    app_name=APP_NAME,
+    agent=root_agent,
+    session_service=session_service,
 )
-# 3. Define the Request Body for Cloud Scheduler
+
+
 class MonitorRequest(BaseModel):
-    
     query: str
     subject_line: str = "Price Update"
     recipient: str = "mmistroni@gmail.com"
 
 
-
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request, exc):
-    # This prints the specific error to your Cloud Run logs
-    logging.info(f"CRITICAL: Validation failed! Errors: {exc.errors()}")
-    logging.info(f"CRITICAL: The body received was: {exc.body}")
-
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    logger.info("Validation failed: %s | body: %s", exc.errors(), exc.body)
     return JSONResponse(
         status_code=422,
         content={"detail": exc.errors(), "body": exc.body},
     )
-async def send_email_via_api(subject: str, body: str, recipient: str):
-    """Sends email via SendGrid HTTP API"""
-    api_key = os.environ.get("EMAIL_API_KEY")
-    if not api_key:
-        print("CRITICAL: No EMAIL_API_KEY found.")
+
+
+def _should_skip_duplicate_email(subject: str, body: str, recipient: str) -> bool:
+    if os.getenv("DEDUPE_EMAILS", "false").lower() != "true":
+        return False
+    bucket_name = os.getenv("GCS_BUCKET_NAME", "mm_dataflow_bucket")
+    blob_name = "email_dedupe.json"
+    digest = hashlib.sha256(f"{recipient}|{subject}|{body}".encode("utf-8")).hexdigest()
+
+    try:
+        client = storage.Client()
+        blob = client.bucket(bucket_name).blob(blob_name)
+        seen = json.loads(blob.download_as_text()) if blob.exists() else {}
+        if seen.get(recipient) == digest:
+            logger.info("Skipping duplicate email alert for %s", recipient)
+            return True
+        seen[recipient] = digest
+        blob.upload_from_string(json.dumps(seen), content_type="application/json")
+    except Exception as exc:
+        logger.warning("Dedupe check failed, proceeding with send: %s", exc)
+    return False
+
+
+def send_email_via_gmail_smtp(subject: str, body: str, recipient: str) -> None:
+    """Synchronous worker that dispatches a report via Gmail SMTP (STARTTLS)."""
+    smtp_server = "smtp.gmail.com"
+    smtp_port = 587
+    sender_email = os.getenv("SENDER_EMAIL") or os.getenv("GMAIL_USER") or "mmistroni@gmail.com"
+    raw_password = os.getenv("EMAIL_PASSWORD", "")
+    app_password = raw_password.replace(" ", "") if raw_password else ""
+
+    if not app_password:
+        logger.warning("EMAIL_PASSWORD is not set; skipping Gmail SMTP email dispatch.")
         return
 
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.post(
-                "https://api.sendgrid.com/v3/mail/send",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "personalizations": [{"to": [{"email": recipient}]}],
-                    "from": {"email": "gcp_cloud_mm@outlook.com"},
-                    "subject": subject,
-                    "content": [{"type": "text/plain", "value": body}]
-                }
-            )
-            print(f"Email sent! Status: {response.status_code}")
-        except Exception as e:
-            print(f"Failed to send email: {e}")
+    if _should_skip_duplicate_email(subject, body, recipient):
+        return
+
+    msg = MIMEMultipart("alternative")
+    msg["From"] = sender_email
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain"))
+
+    try:
+        logger.info("Transmitting report to %s via Gmail SMTP as %s...", recipient, sender_email)
+        with smtplib.SMTP(smtp_server, smtp_port, timeout=20) as server:
+            server.starttls()
+            server.login(sender_email, app_password)
+            server.sendmail(sender_email, recipient, msg.as_string())
+        logger.info("Report sent successfully via Gmail SMTP.")
+    except Exception as exc:
+        logger.error("Failed to send email via Gmail SMTP to %s: %s", recipient, exc)
+
 
 @app.post("/trigger-price-monitor")
 async def trigger_monitor(request: Request, background_tasks: BackgroundTasks):
     try:
-        # 1. Capture the raw body as bytes and decode to string
         body_bytes = await request.body()
         body_str = body_bytes.decode("utf-8")
-        
-        logging.info(f"Raw body received: {body_str}")
+        logger.info("Raw body received: %s", body_str)
 
-        # 2. Parse and Validate the body
-        # We try to load it as JSON first. If Cloud Scheduler sends it as a 
-        # stringified JSON, this will unwrap it.
         try:
-            # model_validate_json is the best tool here; it handles the 
-            # string-to-object conversion and validation in one go.
             monitor_req = MonitorRequest.model_validate_json(body_str)
         except ValidationError as ve:
-            logging.error(f"Validation failed. Errors: {ve.errors()}")
-            # Fallback: some versions of Scheduler might send a 'proper' dict
-            # if the headers finally start working.
+            logger.error("Validation failed: %s", ve.errors())
             try:
-                data = json.loads(body_str)
-                monitor_req = MonitorRequest(**data)
+                monitor_req = MonitorRequest(**json.loads(body_str))
             except Exception:
                 raise HTTPException(status_code=422, detail=str(ve.errors()))
 
-        # 3. Proceed with Agent Logic using monitor_req
         session_id = f"job_{os.urandom(4).hex()}"
         user_id = "system_scheduler"
 
-        # --- THE FIX: Explicitly create the session in ADK ---
         await runner.session_service.create_session(
-            app_name=app_name,
+            app_name=APP_NAME,
             user_id=user_id,
-            session_id=session_id
+            session_id=session_id,
         )
-        logging.info(f"Created ADK session: {session_id}")
+        logger.info("Created ADK session: %s", session_id)
 
-
-
-        
-        logging.info(f"Processing query: {monitor_req.query}")
-        
         content = types.Content(
-            role='user', 
-            parts=[types.Part.from_text(text=monitor_req.query)]
+            role="user",
+            parts=[types.Part.from_text(text=monitor_req.query)],
         )
-        
-        final_text = ""
-        async for event in runner.run_async(user_id=user_id, session_id=session_id, new_message=content):
-            if event.is_final_response() and event.content.parts:
-                final_text = event.content.parts[0].text
-        
-        logging.info(f"Agent finished. Length: {len(final_text) if final_text else 0}")
+
+        final_text: Optional[str] = None
+        async for event in runner.run_async(
+            user_id=user_id,
+            session_id=session_id,
+            new_message=content,
+        ):
+            if event.is_final_response() and event.content and event.content.parts:
+                final_text = "".join(
+                    part.text for part in event.content.parts if getattr(part, "text", None)
+                )
+
+        logger.info("Agent finished. Length: %s", len(final_text) if final_text else 0)
 
         if final_text:
             background_tasks.add_task(
-                send_email_via_api, 
-                monitor_req.subject_line, 
+                send_email_via_gmail_smtp,
+                monitor_req.subject_line,
                 final_text,
-                monitor_req.recipient
+                monitor_req.recipient,
             )
-        
-        return {"status": "success", "session": session_id, "query": monitor_req.query}
-    
-    except Exception as e:
-        logging.exception("Exception occurred during /trigger-price-monitor")
-        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
 
+        return {"status": "success", "session": session_id, "query": monitor_req.query}
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Exception during /trigger-price-monitor")
+        raise HTTPException(status_code=500, detail=f"Internal Server Error: {exc}")
 
 
 if __name__ == "__main__":
-    # Standard Cloud Run port 8080
     port = int(os.environ.get("PORT", 8080))
     uvicorn.run(app, host="0.0.0.0", port=port)
