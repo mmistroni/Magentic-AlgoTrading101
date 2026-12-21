@@ -1,36 +1,38 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
 # --- 1. Authentication Check ---
-gcloud auth print-access-token --quiet > /dev/null 2>&1
-if [ $? -ne 0 ]; then
-    echo "❌ ERROR: Run 'gcloud auth login' first."
+if ! gcloud auth print-access-token --quiet > /dev/null 2>&1; then
+    echo "ERROR: Run 'gcloud auth login' first."
     exit 1
 fi
 
 # --- 2. Variable Mapping ---
-GCP_PROJECT="$PROJECT_ID"
+GCP_PROJECT="${PROJECT_ID:?PROJECT_ID is required}"
 SERVICE_NAME="crawler-agent-service"
-GCP_LOCATION="us-central1"
-API_KEY="$SENDGRID_KEY"
+CLOUD_RUN_REGION="${CLOUD_RUN_REGION:-us-central1}"
+VERTEX_LOCATION="${VERTEX_LOCATION:-global}" # Gemini 3.5 global endpoint
+API_KEY="${SENDGRID_KEY:-}"
 
 # --- 3. Construct Environment Variables ---
-# We force 2GiB to stop the Ray-Ban memory crashes.
-# We set VertexAI to True for the Service Account to work.
-ENV_VARS="GOOGLE_CLOUD_PROJECT=$GCP_PROJECT"
-ENV_VARS="$ENV_VARS,GOOGLE_CLOUD_LOCATION=$GCP_LOCATION"
-ENV_VARS="$ENV_VARS,GOOGLE_GENAI_USE_VERTEXAI=True"
-ENV_VARS="$ENV_VARS,EMAIL_API_KEY=$API_KEY"
-ENV_VARS="$ENV_VARS,SENDER_EMAIL=$SENDER_EMAIL"
-ENV_VARS="$ENV_VARS,RECIPIENT_EMAIL=$RECIPIENT_EMAIL"
-ENV_VARS="$ENV_VARS,PLAYWRIGHT_BROWSERS_PATH=/ms-playwright"
+ENV_VARS="GOOGLE_CLOUD_PROJECT=${GCP_PROJECT}"
+ENV_VARS="${ENV_VARS},GOOGLE_CLOUD_LOCATION=${VERTEX_LOCATION}"
+ENV_VARS="${ENV_VARS},GOOGLE_GENAI_USE_VERTEXAI=True"
+ENV_VARS="${ENV_VARS},ADK_SEARCH_MODEL=${ADK_SEARCH_MODEL:-gemini-3.5-flash}"
+ENV_VARS="${ENV_VARS},ADK_ROOT_MODEL=${ADK_ROOT_MODEL:-gemini-3.5-flash}"
+ENV_VARS="${ENV_VARS},CRAWL4AI_LLM_PROVIDER=${CRAWL4AI_LLM_PROVIDER:-gemini/gemini-3.5-flash}"
+ENV_VARS="${ENV_VARS},EMAIL_API_KEY=${API_KEY}"
+ENV_VARS="${ENV_VARS},SENDER_EMAIL=${SENDER_EMAIL:-}"
+ENV_VARS="${ENV_VARS},RECIPIENT_EMAIL=${RECIPIENT_EMAIL:-}"
+ENV_VARS="${ENV_VARS},PLAYWRIGHT_BROWSERS_PATH=/ms-playwright"
 
-echo "🚀 Deploying $SERVICE_NAME with 2GiB RAM..."
+echo "Deploying ${SERVICE_NAME} to ${CLOUD_RUN_REGION} (Vertex AI location: ${VERTEX_LOCATION}) with 2GiB RAM..."
 
-gcloud run deploy "$SERVICE_NAME" \
+gcloud run deploy "${SERVICE_NAME}" \
   --source . \
-  --region "$GCP_LOCATION" \
-  --project "$GCP_PROJECT" \
+  --region "${CLOUD_RUN_REGION}" \
+  --project "${GCP_PROJECT}" \
   --memory 2Gi \
   --allow-unauthenticated \
-  --set-env-vars="$ENV_VARS" \
+  --set-env-vars="${ENV_VARS}" \
   --platform managed
