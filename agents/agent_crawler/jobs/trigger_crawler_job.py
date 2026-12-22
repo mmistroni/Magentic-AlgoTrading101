@@ -8,7 +8,10 @@ SERVICE_URL = os.environ.get(
 )
 QUERY = os.environ.get(
     "CRAWLER_QUERY",
-    "Check UK prices for Ray-Ban Meta Wayfarer Gen 2 with Transitions and Horizon Fitness 3.0SC, log history, and summarize.",
+    "Check current UK retail prices in GBP for these 3 indoor bikes: "
+        "ProForm Pro Trainer 500, NordicTrack T Series 9, and ProForm Sport CX. "
+        "Log any confirmed prices using track_and_log_price and provide a concise summary "
+        "with retailer and URL for each.",
 )
 SUBJECT_LINE = os.environ.get("CRAWLER_SUBJECT", "Daily Price Monitor Report")
 RECIPIENT = os.environ.get("RECIPIENT_EMAIL", "mmistroni@gmail.com")
