@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional, List
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict,field_validator
 
 class ClinicalSignalRecord(BaseModel):
     ticker: Optional[str] = Field(None, description="Stock ticker symbol for the sponsoring organization")
@@ -13,6 +13,15 @@ class ClinicalSignalRecord(BaseModel):
     failure_reason: Optional[str] = Field(None, description="Detailed explanation for termination or suspension")
 
     model_config = ConfigDict(frozen=True)
+
+    @field_validator("failure_post_date", mode="before")
+    @classmethod
+    def _coerce_failure_post_date(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return str(value)
 
 
 class ClinicalSignalResponse(BaseModel):
