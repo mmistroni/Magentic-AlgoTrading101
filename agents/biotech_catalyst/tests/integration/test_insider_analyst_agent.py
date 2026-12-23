@@ -21,22 +21,39 @@ EXPECTED_SELL_VALUE_FLOOR = {
 
 
 def _load_module(module_name: str, relative_path: str):
-    here = Path(__file__).resolve().parent
-    repo_root = (here / "../..").resolve()
+    project_root = Path(__file__).resolve().parents[2]  # .../agents/biotech_catalyst
     candidates = [
-        repo_root / "biotech_catalyst" / "skills" / relative_path,
-        repo_root / "skills" / relative_path,
-        repo_root / relative_path,
+        project_root / "biotech_catalyst" / "skills" / relative_path,
+        project_root / "skills" / relative_path,
+        project_root / relative_path,
     ]
     target = next((p for p in candidates if p.is_file()), None)
     if target is None:
-        raise FileNotFoundError(f"Could not locate {relative_path}")
+        raise FileNotFoundError(
+            f"Could not locate {relative_path}; checked: {[str(p) for p in candidates]}"
+        )
 
     spec = importlib.util.spec_from_file_location(module_name, str(target))
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _resolve_agent(module, preferred_names: tuple[str, ...]):
+    for name in preferred_names:
+        agent = getattr(module, name, None)
+        if agent is not None:
+            return agent
+
+    for attr in vars(module).values():
+        if getattr(attr, "name", None) and hasattr(attr, "instruction"):
+            return attr
+
+    available = [k for k in vars(module) if not k.startswith("_")]
+    raise AttributeError(
+        f"Could not resolve agent in {module.__name__}; tried {preferred_names}, available={available}"
+    )
 
 
 bq_scout_mod = _load_module("bq_scout_agent_int", "bq_scout/agent.py")
@@ -104,8 +121,17 @@ def test_live_bqscout_to_insider_analyst_pinned_handoff_and_eval():
     app_name = "bqscout_insider_pinned_eval"
     user_id = "integration_user"
 
+    scout_agent = _resolve_agent(
+        bq_scout_mod,
+        ("bq_scout", "bq_scout_agent", "root_agent", "agent"),
+    )
+    insider_agent = _resolve_agent(
+        insider_mod,
+        ("insider_analyst", "insider_analyst_agent", "root_agent", "agent"),
+    )
+
     async def _run():
-        scout_runner = InMemoryRunner(agent=bq_scout_mod.bq_scout_agent, app_name=app_name)
+        scout_runner = InMemoryRunner(agent=scout_agent, app_name=app_name)
         session = await scout_runner.session_service.create_session(
             app_name=app_name,
             user_id=user_id,
@@ -134,7 +160,7 @@ def test_live_bqscout_to_insider_analyst_pinned_handoff_and_eval():
         candidates = after_scout.state.get("candidates") or []
         assert candidates, f"Expected BQScout candidates for reference_date={ref_date}"
 
-        insider_runner = InMemoryRunner(agent=insider_mod.insider_analyst, app_name=app_name)
+        insider_runner = InMemoryRunner(agent=insider_agent, app_name=app_name)
         insider_runner.session_service = scout_runner.session_service
 
         insider_prompt = (
