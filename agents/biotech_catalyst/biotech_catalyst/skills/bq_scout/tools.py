@@ -19,7 +19,7 @@ _spec.loader.exec_module(_bq_scout_tools)
 fetch_clinical_signals = _bq_scout_tools.fetch_clinical_signals
 
 
-def fetch_clinical_signals_tool(reference_date: str, tool_context: Optional[ToolContext] = None) -> ClinicalSignalResponse:
+def fetch_clinical_signals_tool(reference_date: str | None = None, tool_context: Optional[ToolContext] = None) -> ClinicalSignalResponse:
     """Retrieves terminated or suspended clinical trial signals from BigQuery up to a target reference date.
 
     Use this tool as the primary entry point to extract negative clinical trial catalysts 
@@ -27,7 +27,7 @@ def fetch_clinical_signals_tool(reference_date: str, tool_context: Optional[Tool
     Each returned signal item includes trial metadata, sponsor details, trial title, and failure reasons.
 
     Args:
-        reference_date (str): Cutoff reference timestamp string (e.g., '2025-12-03 23:59:59 UTC').
+        reference_date (str | None): Cutoff reference timestamp string (e.g., '2025-12-03 23:59:59 UTC'). If None, uses the current date.
         tool_context (Optional[ToolContext]): ADK runtime tool context used to update shared pipeline state.
 
     Returns:
