@@ -7,7 +7,7 @@ class ClinicalSignalRecord(BaseModel):
     cusip: Optional[str] = Field(None, description="CUSIP identifier for the sponsoring organization")
     sponsor: str = Field(description="Organization or individual sponsoring the clinical trial")
     failure_status: Optional[str] = Field(None, description="Status of the clinical trial failure (e.g., TERMINATED, SUSPENDED)")
-    failure_post_date: Optional[datetime] = Field(None, description="Timestamp when the failure status was posted")
+    failure_post_date: str | None = None  # was datetime / Optional[datetime]
     nct_id: Optional[str] = Field(None, description="ClinicalTrials.gov identifier (e.g., NCT01234567)")
     trial_title: Optional[str] = Field(None, description="Official title of the clinical trial study")
     failure_reason: Optional[str] = Field(None, description="Detailed explanation for termination or suspension")
