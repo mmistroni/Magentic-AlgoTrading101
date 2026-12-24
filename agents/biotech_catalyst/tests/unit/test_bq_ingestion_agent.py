@@ -44,7 +44,7 @@ def test_bq_scout_agent_baseline():
     """Baseline test verifying the actual bq_scout LlmAgent configuration and SKILL.md existence."""
     assert isinstance(bq_scout, LlmAgent)
     assert bq_scout.name == "BQScout"
-    assert bq_scout.model == "gemini-2.5-flash"
+    assert bq_scout.model == "gemini-3.5-flash"
     assert bq_scout.output_key == "clinical_signals"
 
     skill_path = Path(SKILL_DIR) if isinstance(SKILL_DIR, Path) else Path(agent_path).parent

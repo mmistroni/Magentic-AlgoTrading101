@@ -103,6 +103,7 @@ def test_bq_scout_fn_merges_existing_candidates_without_duplicates():
         state={"candidates": seed_candidates},
     )
 
+    print(f'===== response is:{response }')
     assert response.error is None
     tickers = [c.get("ticker") for c in candidates if isinstance(c, dict)]
     assert len(tickers) == len(set(tickers)), f"Duplicate tickers in state: {tickers}"
