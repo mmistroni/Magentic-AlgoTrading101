@@ -51,7 +51,7 @@ def _default_squeeze_payload(as_of_date: str | None) -> dict[str, Any]:
 
 
 def stage_insider_analysis(
-    as_of_date: str | None = None,
+    as_of_date: str  = "",
     days_back: int = 180,
     min_value: float = 250_000.0,
     include_news: bool = True,
