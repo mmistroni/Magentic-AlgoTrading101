@@ -3,15 +3,14 @@ from typing import Optional, List
 from pydantic import BaseModel, Field, ConfigDict,field_validator
 
 class ClinicalSignalRecord(BaseModel):
-    ticker: Optional[str] = Field(None, description="Stock ticker symbol for the sponsoring organization")
-    cusip: Optional[str] = Field(None, description="CUSIP identifier for the sponsoring organization")
-    sponsor: str = Field(description="Organization or individual sponsoring the clinical trial")
-    failure_status: Optional[str] = Field(None, description="Status of the clinical trial failure (e.g., TERMINATED, SUSPENDED)")
-    failure_post_date: str | None = None  # was datetime / Optional[datetime]
-    nct_id: Optional[str] = Field(None, description="ClinicalTrials.gov identifier (e.g., NCT01234567)")
-    trial_title: Optional[str] = Field(None, description="Official title of the clinical trial study")
-    failure_reason: Optional[str] = Field(None, description="Detailed explanation for termination or suspension")
-
+    ticker: str = ""
+    cusip: str = ""
+    sponsor: str = ""
+    failure_status: str = ""
+    failure_post_date: str = ""
+    nct_id: str = ""
+    trial_title: str = ""
+    failure_reason: str = ""
     model_config = ConfigDict(frozen=True)
 
     @field_validator("failure_post_date", mode="before")
