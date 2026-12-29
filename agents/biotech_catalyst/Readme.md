@@ -8,5 +8,5 @@ short squeeze or dead cat bounce
 
 
 ==== TRACKEr
-29.12 - startingto buil dquant coordintator
+29.12 - startingto buil dquant coordintator - we need to get data from finra
 
