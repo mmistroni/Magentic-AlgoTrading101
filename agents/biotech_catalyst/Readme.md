@@ -8,5 +8,5 @@ short squeeze or dead cat bounce
 
 
 ==== TRACKEr
-24.12 - red team working.now ready for the final agent eval
+29.12 - startingto buil dquant coordintator
 
