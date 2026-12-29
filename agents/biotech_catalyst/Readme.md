@@ -9,4 +9,5 @@ short squeeze or dead cat bounce
 
 ==== TRACKEr
 29.12 - startingto buil dquant coordintator - we need to get data from finra
+         #https://developer.finra.org/docs#query_api-equity-consolidated_short_interest
 
